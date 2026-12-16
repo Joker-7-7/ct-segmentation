@@ -27,14 +27,19 @@ void LabelRegistry::RenderMask(SegmentationMask& storage, const LabelMetadataSto
     }
 
     std::set<unsigned short> buildLabels;
+    std::set<unsigned short> teeth;
     for (const auto& label : labels)
     {
         if (requested.count(label.label))
         {
             buildLabels.insert(label.label);
+            if (label.isTooth)
+            {
+                teeth.insert(label.label);
+            }
         }
     }
-    const auto meshes = LabelMeshBuilder::Build(storage, buildLabels);
+    const auto meshes = LabelMeshBuilder::Build(storage, buildLabels, teeth);
     std::map<unsigned short, vtkSmartPointer<vtkActor>> rebuilt;
     for (const auto& entry : meshes)
     {

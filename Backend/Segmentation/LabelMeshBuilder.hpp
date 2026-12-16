@@ -9,5 +9,9 @@ class LabelMeshBuilder
 {
 public:
     using Meshes = std::map<unsigned short, vtkSmartPointer<vtkPolyData>>;
-    static Meshes Build(const SegmentationMask& storage, const std::set<unsigned short>& requested);
+    static Meshes Build(
+        const SegmentationMask& storage,
+        const std::set<unsigned short>& requested,
+        const std::set<unsigned short>& teeth = {}
+    );
 };

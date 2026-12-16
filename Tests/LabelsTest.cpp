@@ -1,10 +1,12 @@
 #include "UI/Adapters/LabelListModel.hpp"
 #include "Backend/Segmentation/ManualSegmentationManager.hpp"
+#include "Backend/Segmentation/LabelMeshBuilder.hpp"
 #include "Backend/Overlay/PaintbrushInteractorStyle.hpp"
 #include <QCoreApplication>
 #include <vtkImageData.h>
 #include <vtkPointData.h>
 #include <vtkPolyDataMapper.h>
+#include <vtkPolyDataConnectivityFilter.h>
 #include <vtkProperty.h>
 #include <iostream>
 #include <stdexcept>
@@ -17,11 +19,45 @@ void check(bool value, const char* message)
     }
 }
 
+void CheckToothSurface()
+{
+    SegmentationMask storage;
+    storage.mask = SegmentationMask::RLE3Type::New();
+    SegmentationMask::RLE3Type::RegionType region;
+    region.SetSize({ { 28, 16, 18 } });
+    storage.mask->SetRegions(region);
+    storage.mask->Allocate(true);
+    storage.mask->FillBuffer(0);
+    constexpr unsigned short label = 11;
+    // Two blocks of the same label with one empty column and a narrow cusp.
+    for (int z = 2; z <= 12; ++z)
+    {
+        for (int y = 2; y <= 13; ++y)
+        {
+            storage.PaintSegment(y, z, 2, 12, label);
+            storage.PaintSegment(y, z, 14, 24, label);
+        }
+    }
+    for (int y = 6; y <= 8; ++y)
+    {
+        storage.PaintSegment(y, 13, 6, 8, label);
+        storage.PaintSegment(y, 14, 6, 8, label);
+    }
+    const auto mesh = LabelMeshBuilder::Build(storage, { label }, { label }).at(label);
+    auto components = vtkSmartPointer<vtkPolyDataConnectivityFilter>::New();
+    components->SetInputData(mesh);
+    components->SetExtractionModeToAllRegions();
+    components->Update();
+    check(components->GetNumberOfExtractedRegions() == 2, "Smoothing closed a one-voxel gap");
+    check(mesh->GetBounds()[5] > 14.0, "Smoothing erased the tooth cusp");
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     try
     {
+        CheckToothSurface();
         LabelListModel model;
         check(model.add(QColor("#123456")) == 0, "non-palette color accepted");
         check(model.add(QColor()) == 0, "invalid color accepted");

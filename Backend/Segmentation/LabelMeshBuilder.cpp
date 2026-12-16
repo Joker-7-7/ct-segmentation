@@ -11,7 +11,9 @@
 #include <algorithm>
 
 LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
-    const SegmentationMask& storage, const std::set<unsigned short>& requested
+    const SegmentationMask& storage,
+    const std::set<unsigned short>& requested,
+    const std::set<unsigned short>& teeth
 )
 {
     const auto& mask = storage.mask;
@@ -120,9 +122,11 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
                 }
             }
         }
+        const bool isTooth = teeth.count(label) != 0;
         auto blurred = vtkSmartPointer<vtkImageGaussianSmooth>::New();
         blurred->SetInputData(image);
-        blurred->SetStandardDeviation(1.4);
+        // Keep a one-voxel gap below the 0.5 isovalue between parallel tooth surfaces.
+        blurred->SetStandardDeviation(isTooth ? 0.55 : 1.4);
         blurred->SetRadiusFactor(2.0);
 
         auto contour = vtkSmartPointer<vtkFlyingEdges3D>::New();
@@ -148,7 +152,7 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
         auto smooth = vtkSmartPointer<vtkWindowedSincPolyDataFilter>::New();
         smooth->SetInputData(surface);
         smooth->SetNumberOfIterations(10);
-        smooth->SetPassBand(0.03);
+        smooth->SetPassBand(isTooth ? 0.2 : 0.03);
         smooth->NormalizeCoordinatesOn();
         smooth->BoundarySmoothingOff();
         smooth->FeatureEdgeSmoothingOff();

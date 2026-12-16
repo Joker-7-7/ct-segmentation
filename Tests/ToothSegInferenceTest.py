@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import nibabel as nib
 import numpy as np
@@ -18,6 +19,41 @@ import toothseg_inference as inference
 
 
 class ToothSegInferenceTest(unittest.TestCase):
+    def make_prior(self, root):
+        prior = root / "pairs.json"
+        prior.write_text(json.dumps({"means": np.zeros((32, 32, 2)).tolist(),
+                                     "covs": np.tile(np.eye(2), (32, 32, 1, 1)).tolist()}))
+        return prior
+
+    def assign_with_collision(self, labels, scores):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior = self.make_prior(Path(tmp))
+            with patch.object(inference, "dynamic_programming",
+                              side_effect=lambda p, *_: (np.zeros(len(p), dtype=int), 0)):
+                return inference.number_teeth(labels, np.argwhere(labels), scores, np.ones(3), prior)
+
+    def test_repeated_arch_classes_keep_individual_instances(self):
+        # Four touching incisors per arch. Only the first of the two instances
+        # competing for the same class has a plausible alternative.
+        labels = np.arange(1, 9, dtype=np.uint8).reshape(2, 1, 4)
+        scores = np.full((8, 33), 1e-6)
+        for row, offset in ((0, 0), (4, 16)):
+            scores[row, offset + 1] = 0.53
+            scores[row, offset + 2] = 0.47
+            scores[row + 1, offset + 1] = 0.99
+            scores[row + 2, offset + 9] = 0.99
+            scores[row + 3, offset + 10] = 0.99
+        actual = self.assign_with_collision(labels, scores)
+        np.testing.assert_array_equal(actual.ravel(), [2, 1, 9, 10, 18, 17, 25, 26])
+
+    def test_extra_candidate_does_not_displace_stronger_teeth(self):
+        labels = np.arange(1, 18, dtype=np.uint8).reshape(1, 1, 17)
+        scores = np.full((17, 33), 1e-6)
+        scores[np.arange(16), np.arange(1, 17)] = 0.93
+        scores[16, [0, 13]] = [0.4, 0.6]
+        actual = self.assign_with_collision(labels, scores)
+        np.testing.assert_array_equal(actual.ravel(), [*range(1, 17), 0])
+
     def test_sparse_scores_match_dense_resampling(self):
         torch.manual_seed(7)
         logits = torch.randn(33, 5, 6, 9, dtype=torch.float16)
@@ -59,9 +95,7 @@ class ToothSegInferenceTest(unittest.TestCase):
             affine = np.diag([*spacing[::-1], 1])
             nib.save(nib.Nifti1Image(labels.T, affine), root / "case.nii.gz")
             np.savez(root / "case.npz", probabilities=probs)
-            prior = root / "pairs.json"
-            prior.write_text(json.dumps({"means": np.zeros((32, 32, 2)).tolist(),
-                                         "covs": np.tile(np.eye(2), (32, 32, 1, 1)).tolist()}))
+            prior = self.make_prior(root)
             normal = multivariate_normal(np.zeros(2), np.eye(2))
             process_case(root, output, [[normal] * 32] * 32, True, root / "case.nii.gz")
             expected = np.asarray(nib.load(output / "case.nii.gz").dataobj).T

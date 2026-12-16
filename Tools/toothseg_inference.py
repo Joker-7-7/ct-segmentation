@@ -16,6 +16,7 @@ from acvl_utils.instance_segmentation.instance_as_semantic_seg import (
 from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 from nnunetv2.inference.sliding_window_prediction import compute_steps_for_sliding_window
 from nnunetv2.preprocessing.resampling.default_resampling import compute_new_shape
+from scipy.optimize import linear_sum_assignment
 from scipy.stats import multivariate_normal
 from toothseg.toothseg.postprocess_predictions.assign_mincost_tooth_labels import (
     determine_sequence, determine_transition_probabilities, dynamic_programming,
@@ -43,7 +44,7 @@ def predict(volume, spacing, model, device, stage):
     """Keep the sliding window accumulator on the host. Only tiles run on CUDA."""
     progress(f"{stage}: preparing {device.type.upper()} inference...")
     predictor = nnUNetPredictor(device=device, perform_everything_on_device=False,
-                               use_mirroring=False, tile_step_size=1.0, allow_tqdm=False)
+                               use_mirroring=False, tile_step_size=0.75, allow_tqdm=False)
     if device.type == "cuda":
         # Autotuning large 3D convolutions can exhaust laptop GPU memory before tile 1.
         torch.backends.cudnn.benchmark = False
@@ -54,7 +55,6 @@ def predict(volume, spacing, model, device, stage):
     limit = tile_limit(device)
     if max(config.patch_size) > limit:
         config.configuration["patch_size"] = [min(n, limit) for n in config.patch_size]
-        predictor.tile_step_size = 0.75
     data, mask, properties = config.preprocessor_class(verbose=False).run_case_npy(
         volume[None], None, {"spacing": spacing}, predictor.plans_manager, config,
         predictor.dataset_json,
@@ -193,10 +193,16 @@ def number_teeth(labels, points, probabilities, spacing, distributions):
                 normals[i][j] = multivariate_normal(pairs["means"][i][j][:2],
                                                       np.asarray(pairs["covs"][i][j])[:2, :2])
         scores = means[arch, offset + 1:offset + 17]
-        scores /= scores.sum(1, keepdims=True)
+        normalized = scores / scores.sum(1, keepdims=True)
         order, _ = determine_sequence(centers[arch])
         transitions = determine_transition_probabilities(normals, centers[arch], is_lower, order)
-        path, _ = dynamic_programming(scores, order, transitions)
+        path, _ = dynamic_programming(normalized, order, transitions)
+        if len(np.unique(path)) != len(arch):
+            # ToothSeg's arch prior permits repeated classes. Use each class at most
+            # once so adjacent instances never become a single editable label.
+            # Raw scores retain background uncertainty when more than 16 compete.
+            order, path = linear_sum_assignment(-scores)
+            progress(f"Resolved conflicting tooth classes: {len(path)}/{len(arch)} instances")
         for group, tooth in zip(arch[order], path):
             result[tuple(points[groups[group]].T)] = offset + tooth + 1
     return result
