@@ -1,8 +1,42 @@
 <RCC>
     <qresource prefix="/Gui">
         <file alias="Main.qml">Gui/Ui/Main.qml</file>
-        <file alias="GrayButton.qml">Gui/Ui/GrayButton.qml</file>
-        <file alias="ToolBar.qml">Gui/Ui/ToolBar.qml</file>
+        <file alias="AppButton.qml">Gui/Ui/AppButton.qml</file>
+        <file alias="AppMenu.qml">Gui/Ui/AppMenu.qml</file>
+        <file alias="BrushSettings.qml">Gui/Ui/BrushSettings.qml</file>
+        <file alias="LabelPicker.qml">Gui/Ui/LabelPicker.qml</file>
+        <file alias="NoticeDialog.qml">Gui/Ui/NoticeDialog.qml</file>
         <file alias="SegmentationsBrowser.qml">Gui/Ui/SegmentationsBrowser.qml</file>
+        <file alias="Theme.js">Gui/Ui/Theme.js</file>
+        <file alias="ToolBar.qml">Gui/Ui/ToolBar.qml</file>
+        <file alias="TrackSlider.qml">Gui/Ui/TrackSlider.qml</file>
+        <file alias="ViewPane.qml">Gui/Ui/ViewPane.qml</file>
+
+        <file alias="Icons/brush.svg">Gui/Icons/brush.svg</file>
+        <file alias="Icons/close.svg">Gui/Icons/close.svg</file>
+        <file alias="Icons/cpu.svg">Gui/Icons/cpu.svg</file>
+        <file alias="Icons/cube.svg">Gui/Icons/cube.svg</file>
+        <file alias="Icons/down.svg">Gui/Icons/down.svg</file>
+        <file alias="Icons/edit.svg">Gui/Icons/edit.svg</file>
+        <file alias="Icons/eraser.svg">Gui/Icons/eraser.svg</file>
+        <file alias="Icons/expand.svg">Gui/Icons/expand.svg</file>
+        <file alias="Icons/eye-off.svg">Gui/Icons/eye-off.svg</file>
+        <file alias="Icons/eye.svg">Gui/Icons/eye.svg</file>
+        <file alias="Icons/file.svg">Gui/Icons/file.svg</file>
+        <file alias="Icons/focus.svg">Gui/Icons/focus.svg</file>
+        <file alias="Icons/folder.svg">Gui/Icons/folder.svg</file>
+        <file alias="Icons/grid.svg">Gui/Icons/grid.svg</file>
+        <file alias="Icons/import.svg">Gui/Icons/import.svg</file>
+        <file alias="Icons/logo.svg">Gui/Icons/logo.svg</file>
+        <file alias="Icons/plus.svg">Gui/Icons/plus.svg</file>
+        <file alias="Icons/pointer.svg">Gui/Icons/pointer.svg</file>
+        <file alias="Icons/restore.svg">Gui/Icons/restore.svg</file>
+        <file alias="Icons/right.svg">Gui/Icons/right.svg</file>
+        <file alias="Icons/scan.svg">Gui/Icons/scan.svg</file>
+        <file alias="Icons/search.svg">Gui/Icons/search.svg</file>
+        <file alias="Icons/study.svg">Gui/Icons/study.svg</file>
+        <file alias="Icons/teeth.svg">Gui/Icons/teeth.svg</file>
+        <file alias="Icons/trash.svg">Gui/Icons/trash.svg</file>
+        <file alias="Icons/tune.svg">Gui/Icons/tune.svg</file>
     </qresource>
 </RCC>

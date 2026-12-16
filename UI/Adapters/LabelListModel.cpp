@@ -21,6 +21,10 @@ QVariant LabelListModel::data(const QModelIndex& index, int role) const
             return item.label;
         case VisibilityRole:
             return item.isVisible;
+        case IsToothRole:
+            return item.isTooth;
+        case ToothClassRole:
+            return item.toothClass;
         default:
             return {};
     }
@@ -31,7 +35,22 @@ QHash<int, QByteArray> LabelListModel::roleNames() const
     return { { CaptionRole, "caption" },
              { ColorRole, "labelColor" },
              { LabelRole, "colorIndex" },
-             { VisibilityRole, "labelVisible" } };
+             { VisibilityRole, "labelVisible" },
+             { IsToothRole, "isTooth" },
+             { ToothClassRole, "toothClass" } };
+}
+
+QVariantMap LabelListModel::activeItem() const
+{
+    const auto row = rowFor(activeLabel_);
+    if (row < 0)
+    {
+        return {};
+    }
+    const auto& item = items_[row];
+    return { { "caption", item.name },
+             { "labelColor", item.color },
+             { "labelVisible", item.isVisible } };
 }
 
 int LabelListModel::rowFor(int label) const
@@ -109,14 +128,32 @@ void LabelListModel::rename(int label, QString name)
 
 void LabelListModel::setVisible(int label, bool visible)
 {
-    const auto row = rowFor(label);
-    if (row < 0 || items_[row].isVisible == visible)
+    setGroupVisible({ label }, visible);
+}
+
+void LabelListModel::setGroupVisible(const QList<int>& labels, bool visible)
+{
+    int first = -1;
+    int last = -1;
+    for (int row = 0; row < rowCount(); ++row)
     {
-        return;
+        auto& item = items_[row];
+        if (item.isVisible != visible && labels.contains(item.label))
+        {
+            item.isVisible = visible;
+            if (first < 0)
+            {
+                first = row;
+            }
+            last = row;
+        }
     }
-    items_[row].isVisible = visible;
-    emit dataChanged(index(row), index(row), { VisibilityRole });
-    emit labelsChanged();
+    // SyncLabels copies metadata to the render thread and refreshes all views once.
+    if (first >= 0)
+    {
+        emit dataChanged(index(first), index(last), { VisibilityRole });
+        emit labelsChanged();
+    }
 }
 
 void LabelListModel::remove(int label)

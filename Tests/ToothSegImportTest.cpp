@@ -64,6 +64,11 @@ namespace
         MergeToothSeg(*current, labels, *pending, merged);
 
         Check(merged.size() == 36, "Expected 32 teeth, two jaws, canal and manual label");
+        Check(
+            merged.front().label != manual && merged.front().toothClass == 1 &&
+                merged.back().toothClass == 0,
+            "Palette collision changed the ToothSeg class"
+        );
         std::set<unsigned short> ids;
         for (const auto& item : merged)
         {
@@ -179,10 +184,13 @@ namespace
             Check(job.isToothSeg(), "Imported mask must follow the tooth merge path");
             Check(metadata.size() == 32, "Missing tooth metadata");
             std::set<unsigned short> ids;
+            int toothClass = 1;
             for (const auto& item : metadata)
             {
                 Check(item.label != 0 && ids.insert(item.label).second, "Duplicate label ID");
                 Check(item.isTooth, "Individual tooth is not replaceable");
+                Check(item.toothClass == toothClass, "Wrong ToothSeg class");
+                ++toothClass;
             }
             DentalInferenceJob::Mask::BufferType::IndexType row;
             row[0] = 0;

@@ -26,7 +26,7 @@
 #include <QDir>
 
 SceneVtkData::SceneVtkData() :
-    _backgroundColor{ 0.3, 0.3, 0.3 },
+    _backgroundColor{ 0.055, 0.082, 0.125 },
     _renderer{ vtkSmartPointer<vtkRenderer>::New() }
 {
 }
@@ -54,6 +54,8 @@ void SceneVtkData::SetupRender()
     _renderWindow->SetWindowName("MainWindow");
 
     _renderer->SetBackground(_backgroundColor);
+    _renderer->SetBackground2(0.17, 0.22, 0.29);
+    _renderer->GradientBackgroundOn();
 }
 
 void SceneVtkData::SetupGPU() const noexcept

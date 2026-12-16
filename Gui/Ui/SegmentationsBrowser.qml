@@ -1,158 +1,381 @@
-import QtQuick
-import QtQuick.Controls
-import QtQuick.Layouts
-import Vtk 1.0 as Vtk
-import "qrc:/Gui" as App
+pragma ComponentBehavior: Bound
 
-Pane {
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtQml.Models
+import Vtk 1.0 as Vtk
+import "Theme.js" as Theme
+
+Rectangle {
     id: root
+
     required property Vtk.SegmentationAdapter segmentation
-    property color selectedColor: "#FD0007"
+    readonly property Vtk.LabelListModel labels: segmentation.labels
+    readonly property var active: labels.activeItem
+    readonly property bool hasLabel: segmentation.ready && labels.activeLabel !== 0
+    readonly property string query: search.text.trim().toLowerCase()
+
+    color: Theme.panel
     enabled: segmentation.ready && !segmentation.busy
+
+    Connections {
+        target: root.labels
+        function onModelReset() {
+            search.clear();
+            scroller.contentY = 0;
+            structures.collapsed = teeth.collapsed = upper.collapsed = lower.collapsed = false;
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
-        Label {
-            text: qsTr("Labels")
-            font.pixelSize: 20
-            font.bold: true
-        }
-        Label {
-            text: qsTr("Choose a color, then add a label.")
-            wrapMode: Text.WordWrap
+        spacing: 0
+
+        BrushSettings {
+            segmentation: root.segmentation
             Layout.fillWidth: true
+            Layout.margins: 16
+            Layout.topMargin: 12
+            Layout.bottomMargin: 12
         }
-        GridLayout {
-            columns: 10
-            rowSpacing: 3
-            columnSpacing: 3
-            Repeater {
-                model: root.segmentation.labels.palette
-                Rectangle {
-                    required property color modelData
-                    width: 22
-                    height: 22
-                    color: modelData
-                    border.width: root.selectedColor === modelData ? 3 : 1
-                    border.color: root.selectedColor === modelData ? "white" : "#555555"
-                    Text {
-                        anchors.centerIn: parent
-                        text: "•"
-                        color: parent.modelData.hslLightness > 0.5 ? "black" : "white"
-                        visible: {
-                            // Reevaluate used marks on structural model changes.
-                            const unused = marks.revision;
-                            return root.segmentation.labels.containsColor(parent.modelData);
-                        }
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: root.selectedColor = parent.modelData
-                    }
-                }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: Theme.line
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 12
+            Layout.topMargin: 6
+            Label {
+                text: qsTr("Labels")
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+                Layout.fillWidth: true
             }
-        }
-        App.GrayButton {
-            text: qsTr("Add / select label")
-            Layout.fillWidth: true
-            onClicked: root.segmentation.labels.add(root.selectedColor)
+            AppButton {
+                text: qsTr("Add label")
+                symbol: "plus"
+                hint: qsTr("Choose a color to add or select a label")
+                onClicked: picker.open()
+            }
         }
         TextField {
             id: search
+            Layout.fillWidth: true
+            Layout.margins: 16
+            Layout.topMargin: 4
+            Layout.bottomMargin: 6
+            implicitHeight: 32
+            leftPadding: 32
+            rightPadding: 32
             placeholderText: qsTr("Search labels")
-            Layout.fillWidth: true
+            onTextChanged: scroller.contentY = 0
+            background: Rectangle {
+                radius: 6
+                color: Theme.field
+                border.color: search.activeFocus ? Theme.accent : Theme.line
+            }
+            Image {
+                anchors.left: parent.left
+                anchors.leftMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                source: Theme.icon("search")
+                sourceSize: Qt.size(15, 15)
+            }
+            AppButton {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "close"
+                display: Button.IconOnly
+                text: qsTr("Clear search")
+                visible: search.text.length > 0
+                onClicked: search.clear()
+            }
         }
-        ListView {
-            id: list
-            Layout.fillWidth: true
+
+        Flickable {
+            id: scroller
             Layout.fillHeight: true
+            Layout.fillWidth: true
+            contentWidth: width
+            contentHeight: groups.height + 12
+            boundsBehavior: Flickable.StopAtBounds
             clip: true
-            spacing: 4
-            model: root.segmentation.labels
             ScrollBar.vertical: ScrollBar {}
-            delegate: Rectangle {
-                id: row
-                required property string caption
-                required property color labelColor
-                required property int colorIndex
-                required property bool labelVisible
-                readonly property bool matches: caption.toLowerCase().indexOf(search.text.toLowerCase()) >= 0
-                width: list.width
-                height: matches ? 78 : 0
-                visible: matches
-                radius: 4
-                color: root.segmentation.labels.activeLabel === colorIndex ? "#42576e" : "#333638"
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 4
-                    RowLayout {
-                        Rectangle {
-                            width: 18
-                            height: 18
-                            color: row.labelColor
-                        }
-                        TextField {
-                            text: row.caption
-                            Layout.fillWidth: true
-                            selectByMouse: true
-                            onEditingFinished: root.segmentation.labels.rename(row.colorIndex, text)
-                        }
-                    }
-                    RowLayout {
-                        CheckBox {
-                            text: qsTr("Visible")
-                            checked: row.labelVisible
-                            onClicked: root.segmentation.labels.setVisible(row.colorIndex, checked)
-                        }
-                        App.GrayButton {
-                            text: qsTr("Select")
-                            onClicked: root.segmentation.labels.select(row.colorIndex)
-                        }
-                        App.GrayButton {
-                            text: "×"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Delete label and its voxels")
-                            onClicked: {
-                                deleteDialog.labelId = row.colorIndex;
-                                deleteDialog.open();
-                            }
-                        }
-                    }
+
+            Column {
+                id: groups
+                x: 14
+                width: parent.width - 28
+                spacing: 6
+                LabelSection {
+                    id: structures
+                    title: qsTr("Structures")
+                }
+                LabelSection {
+                    id: teeth
+                    title: qsTr("Teeth")
+                }
+                LabelSection {
+                    id: upper
+                    title: qsTr("Upper teeth · classes 1–16")
+                }
+                LabelSection {
+                    id: lower
+                    title: qsTr("Lower teeth · classes 17–32")
+                }
+                Label {
+                    visible: upper.visible || lower.visible
+                    width: parent.width
+                    color: Theme.muted
+                    text: qsTr("ToothSeg uses class IDs, not FDI numbers.")
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+                Label {
+                    width: parent.width
+                    topPadding: 14
+                    wrapMode: Text.WordWrap
+                    color: Theme.muted
+                    visible: !root.segmentation.ready || !entries.count || !(structures.visible || teeth.visible || upper.visible || lower.visible)
+                    text: !root.segmentation.ready ? qsTr("Open a CT study to edit labels.") : entries.count ? qsTr("No matching labels") : qsTr("Add a label or run auto-segmentation to start.")
                 }
             }
         }
-        Label {
-            text: qsTr("Brush overwrites other labels. Eraser removes only the selected label. Hidden labels cannot be painted.")
+        Rectangle {
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            opacity: 0.7
+            implicitHeight: 1
+            color: Theme.line
+        }
+        ColumnLayout {
+            Layout.margins: 12
+            Layout.topMargin: 8
+            Layout.bottomMargin: 8
+            Layout.fillWidth: true
+            spacing: 3
+            Label {
+                text: qsTr("Active label")
+                color: Theme.secondary
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Rectangle {
+                    visible: root.hasLabel
+                    implicitWidth: 12
+                    implicitHeight: 12
+                    radius: 3
+                    color: root.active.labelColor ?? "transparent"
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4
+                    text: root.segmentation.ready ? (root.active.caption ?? qsTr("None")) : qsTr("None")
+                    textFormat: Text.PlainText
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    ToolTip.visible: truncated && labelHover.hovered
+                    ToolTip.text: text
+                    HoverHandler { id: labelHover }
+                }
+                AppButton {
+                    enabled: root.hasLabel
+                    display: Button.IconOnly
+                    symbol: root.active.labelVisible ? "eye" : "eye-off"
+                    text: root.active.labelVisible ? qsTr("Hide label") : qsTr("Show label")
+                    onClicked: root.labels.setVisible(root.labels.activeLabel, !root.active.labelVisible)
+                }
+                AppButton {
+                    enabled: root.hasLabel
+                    display: Button.IconOnly
+                    symbol: "edit"
+                    text: qsTr("Rename label")
+                    onClicked: {
+                        newName.text = root.active.caption;
+                        renameDialog.open();
+                    }
+                }
+                AppButton {
+                    enabled: root.hasLabel
+                    display: Button.IconOnly
+                    destructive: true
+                    symbol: "trash"
+                    text: qsTr("Delete label and its voxels")
+                    onClicked: deleteDialog.open()
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+                color: root.hasLabel && !root.active.labelVisible ? Theme.danger : Theme.muted
+                text: root.hasLabel && !root.active.labelVisible ? qsTr("Show this label to edit it.")
+                    : root.segmentation.tool === 2 ? qsTr("Eraser removes only the active label.")
+                    : qsTr("The brush overwrites other labels.")
+            }
         }
     }
-    QtObject {
-        id: marks
-        property int revision: 0
-    }
-    Connections {
-        target: root.segmentation.labels
-        function onLabelsChanged() {
-            ++marks.revision;
+
+    component LabelSection: Column {
+        id: section
+        required property string title
+        property alias entries: flow
+        property bool collapsed: false
+        readonly property bool anyVisible: flow.children.some(item => item.labelVisible)
+        function toggleVisibility() {
+            root.labels.setGroupVisible(flow.children.map(item => item.colorIndex), !anyVisible);
+        }
+
+        width: groups.width
+        spacing: 2
+        visible: root.segmentation.ready && flow.children.some(item => item.matches)
+        RowLayout {
+            width: parent.width
+            spacing: 0
+            AppButton {
+                text: section.title
+                symbol: section.collapsed && !root.query ? "right" : "down"
+                icon.width: 14
+                icon.height: 14
+                implicitHeight: 25
+                horizontalPadding: 3
+                font.pixelSize: 12
+                enabled: !root.query
+                onClicked: section.collapsed = !section.collapsed
+            }
+            Item { Layout.fillWidth: true }
+            AppButton {
+                visible: flow.children.length > 1 && !root.query
+                symbol: section.anyVisible ? "eye" : "eye-off"
+                display: Button.IconOnly
+                text: section.anyVisible ? qsTr("Hide group") : qsTr("Show group")
+                implicitHeight: 25
+                onClicked: section.toggleVisibility()
+            }
+        }
+        Flow {
+            id: flow
+            width: parent.width
+            spacing: 4
+            visible: !section.collapsed || root.query.length > 0
         }
     }
-    Dialog {
+
+    // One delegate per label. Reparenting only affects presentation, never the mask order.
+    Instantiator {
+        id: entries
+        model: root.labels
+        delegate: Button {
+            id: entry
+            required property string caption
+            required property color labelColor
+            required property int colorIndex
+            required property bool labelVisible
+            required property bool isTooth
+            required property int toothClass
+            readonly property bool compact: toothClass > 0
+            readonly property bool current: root.labels.activeLabel === colorIndex
+            readonly property LabelSection section: !isTooth ? structures : !compact ? teeth : toothClass <= 16 ? upper : lower
+            parent: section.entries
+            width: compact ? Math.floor((parent.width - 7 * parent.spacing) / 8) : parent.width
+            height: compact ? 29 : 34
+            padding: 0
+            hoverEnabled: true
+            readonly property bool matches: compact && /^\d+$/.test(root.query)
+                ? String(toothClass) === root.query : caption.toLowerCase().includes(root.query)
+            visible: matches
+            Accessible.name: caption
+            ToolTip.visible: hovered && (compact || name.truncated)
+            ToolTip.delay: 350
+            ToolTip.text: caption
+            onClicked: root.labels.select(colorIndex)
+            background: Rectangle {
+                radius: 6
+                color: entry.current ? Theme.selected : entry.hovered ? Theme.hover : entry.compact ? Theme.raised : "transparent"
+                border.width: entry.current || entry.visualFocus ? 1 : 0
+                border.color: entry.visualFocus ? Theme.bright : Theme.accent
+                Behavior on color {
+                    ColorAnimation { duration: 90 }
+                }
+            }
+            contentItem: Item {
+                Rectangle {
+                    color: entry.labelColor
+                    opacity: entry.labelVisible ? 1 : 0.3
+                    width: entry.compact ? parent.width - 12 : 12
+                    height: entry.compact ? 3 : 12
+                    radius: entry.compact ? 1 : 3
+                    x: entry.compact ? 6 : 10
+                    y: entry.compact ? parent.height - 6 : (parent.height - height) / 2
+                }
+                Label {
+                    id: name
+                    anchors.fill: parent
+                    leftPadding: entry.compact ? 0 : 32
+                    rightPadding: entry.compact ? 0 : 37
+                    bottomPadding: entry.compact ? 4 : 0
+                    verticalAlignment: Text.AlignVCenter
+                    horizontalAlignment: entry.compact ? Text.AlignHCenter : Text.AlignLeft
+                    text: entry.compact ? entry.toothClass : entry.caption
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: !entry.labelVisible ? Theme.muted : entry.current ? Theme.bright : Theme.text
+                    font.weight: entry.current ? Font.DemiBold : Font.Normal
+                    font.strikeout: !entry.labelVisible
+                }
+                AppButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    visible: !entry.compact
+                    display: Button.IconOnly
+                    symbol: entry.labelVisible ? "eye" : "eye-off"
+                    text: entry.labelVisible ? qsTr("Hide label") : qsTr("Show label")
+                    onClicked: root.labels.setVisible(entry.colorIndex, !entry.labelVisible)
+                }
+            }
+        }
+    }
+
+    LabelPicker {
+        id: picker
+        labels: root.labels
+        onAccepted: {
+            search.clear();
+            for (let i = 0; i < entries.count; ++i) {
+                const entry = entries.objectAt(i);
+                if (entry.current) {
+                    entry.section.collapsed = false;
+                    break;
+                }
+            }
+        }
+    }
+    NoticeDialog {
+        id: renameDialog
+        title: qsTr("Rename label")
+        acceptText: qsTr("Rename")
+        acceptEnabled: newName.text.trim().length > 0
+        contentItem: TextField {
+            id: newName
+            selectByMouse: true
+            onAccepted: if (renameDialog.acceptEnabled) renameDialog.accept()
+        }
+        onOpened: {
+            newName.forceActiveFocus();
+            newName.selectAll();
+        }
+        onAccepted: root.labels.rename(root.labels.activeLabel, newName.text)
+    }
+    NoticeDialog {
         id: deleteDialog
-        property int labelId: 0
-        anchors.centerIn: parent
-        title: qsTr("Delete this label and its voxels?")
-        modal: true
-        footer: RowLayout {
-            App.GrayButton {
-                text: qsTr("Cancel")
-                onClicked: deleteDialog.reject()
-            }
-            App.GrayButton {
-                text: qsTr("Delete")
-                onClicked: deleteDialog.accept()
-            }
-        }
-        onAccepted: root.segmentation.labels.remove(labelId)
+        title: qsTr("Delete label")
+        message: qsTr("Delete “%1” and all its voxels? This cannot be undone.").arg(root.active.caption || "")
+        acceptText: qsTr("Delete")
+        onAccepted: root.labels.remove(root.labels.activeLabel)
     }
 }

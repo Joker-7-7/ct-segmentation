@@ -1,55 +1,173 @@
 import QtQuick
-import QtQuick.Controls as Controls
-import QtQuick.Controls
+import QtQuick.Controls.Basic as Controls
 import QtQuick.Layouts
 import Vtk 1.0 as Vtk
-import "qrc:/Gui" as App
+import "Theme.js" as Theme
 
-Controls.ToolBar {
+Rectangle {
     id: root
+
     required property Vtk.SegmentationAdapter segmentation
+    property bool largeModel: false
+    property int expanded: -1
+    property bool useGpu: false
+    readonly property string device: useGpu ? "cuda" : "cpu"
+    readonly property string deviceName: useGpu ? "RTX (CUDA)" : "CPU"
+    signal openFolder
+    signal openFile
+    signal importMask
+    signal segmentVolume
+    signal segmentTeeth
+
+    implicitHeight: 62
+    color: Theme.panel
+
     RowLayout {
         anchors.fill: parent
-        anchors.margins: 6
-        ButtonGroup {
-            id: tools
+        anchors.leftMargin: 18
+        anchors.rightMargin: 18
+        spacing: 14
+        Image {
+            source: Theme.icon("logo")
+            sourceSize: Qt.size(30, 30)
         }
-        Repeater {
-            model: [qsTr("Navigate"), qsTr("Brush"), qsTr("Eraser")]
-            App.GrayButton {
-                required property int index
-                required property string modelData
-                text: modelData
-                checkable: true
-                ButtonGroup.group: tools
-                checked: root.segmentation.tool === index
-                enabled: root.segmentation.ready && !root.segmentation.busy && (index === 0 || root.segmentation.labels.activeLabel !== 0)
-                onClicked: root.segmentation.tool = index
+        Controls.Label {
+            text: qsTr("CT Segmentation")
+            font.pixelSize: 16
+            font.weight: Font.DemiBold
+            Layout.leftMargin: -6
+        }
+        Rectangle {
+            implicitWidth: 1
+            implicitHeight: 26
+            color: Theme.line
+        }
+        AppButton {
+            id: openButton
+            text: qsTr("Open")
+            symbol: "folder"
+            hasMenu: true
+            enabled: !root.segmentation.busy
+            selected: openMenu.visible
+            onClicked: openMenu.open()
+            AppMenu {
+                id: openMenu
+                Controls.MenuItem {
+                    text: qsTr("Open DICOM folder")
+                    icon.source: Theme.icon("folder")
+                    onTriggered: root.openFolder()
+                }
+                Controls.MenuItem {
+                    text: qsTr("Open DICOM file")
+                    icon.source: Theme.icon("file")
+                    onTriggered: root.openFile()
+                }
+                Controls.MenuSeparator {}
+                Controls.MenuItem {
+                    text: qsTr("Import ToothSeg mask")
+                    icon.source: Theme.icon("import")
+                    enabled: root.segmentation.ready && !root.segmentation.busy
+                    onTriggered: root.importMask()
+                }
             }
         }
-        ToolSeparator {}
-        Label {
-            text: qsTr("Shape")
+        Item { Layout.fillWidth: true }
+        Rectangle {
+            implicitWidth: toolRow.implicitWidth + 8
+            implicitHeight: 42
+            color: Theme.field
+            radius: 8
+            border.color: Theme.line
+            Row {
+                id: toolRow
+                anchors.centerIn: parent
+                spacing: 3
+                Repeater {
+                    model: [qsTr("Navigate"), qsTr("Brush"), qsTr("Eraser")]
+                    AppButton {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        symbol: ["pointer", "brush", "eraser"][index]
+                        selected: root.segmentation.tool === index
+                        enabled: root.segmentation.ready && !root.segmentation.busy && (index === 0 || root.segmentation.labels.activeLabel !== 0)
+                        onClicked: root.segmentation.tool = index
+                    }
+                }
+            }
         }
-        ComboBox {
-            model: [qsTr("Circle"), qsTr("Square"), qsTr("Adaptive 2D"), qsTr("Sphere"), qsTr("Cube"), qsTr("Adaptive 3D")]
-            currentIndex: root.segmentation.brushShape
-            enabled: !root.segmentation.busy
-            onActivated: root.segmentation.brushShape = currentIndex
-            Layout.preferredWidth: 145
+        Item { Layout.fillWidth: true }
+        Row {
+            spacing: 3
+            AppButton {
+                text: qsTr("Four views")
+                display: Controls.Button.IconOnly
+                symbol: "grid"
+                selected: !root.largeModel && root.expanded < 0
+                onClicked: {
+                    root.expanded = -1;
+                    root.largeModel = false;
+                }
+            }
+            AppButton {
+                text: qsTr("Large 3D view with slices")
+                display: Controls.Button.IconOnly
+                symbol: "focus"
+                selected: root.largeModel && root.expanded < 0
+                onClicked: {
+                    root.expanded = -1;
+                    root.largeModel = true;
+                }
+            }
         }
-        Label {
-            text: qsTr("Radius (voxels)")
+        Rectangle {
+            implicitWidth: 1
+            implicitHeight: 26
+            color: Theme.line
         }
-        SpinBox {
-            from: 1
-            to: 32
-            value: root.segmentation.brushRadius
-            enabled: !root.segmentation.busy
-            onValueModified: root.segmentation.brushRadius = value
+        AppButton {
+            id: autoButton
+            text: qsTr("Auto-segment")
+            symbol: "scan"
+            hasMenu: true
+            primary: true
+            enabled: root.segmentation.ready && !root.segmentation.busy
+            onClicked: autoMenu.open()
+            AppMenu {
+                id: autoMenu
+                x: autoButton.width - width
+                Controls.MenuItem {
+                    text: qsTr("Segment whole CT")
+                    icon.source: Theme.icon("cube")
+                    onTriggered: root.segmentVolume()
+                }
+                Controls.MenuItem {
+                    text: qsTr("Segment individual teeth")
+                    icon.source: Theme.icon("teeth")
+                    onTriggered: root.segmentTeeth()
+                }
+                Controls.MenuSeparator {}
+                Controls.MenuItem {
+                    text: "CPU"
+                    checkable: true
+                    autoExclusive: true
+                    checked: !root.useGpu
+                    onTriggered: root.useGpu = false
+                }
+                Controls.MenuItem {
+                    text: "RTX (CUDA)"
+                    checkable: true
+                    autoExclusive: true
+                    checked: root.useGpu
+                    onTriggered: root.useGpu = true
+                }
+            }
         }
-        Item {
-            Layout.fillWidth: true
-        }
+    }
+    Rectangle {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: 1
+        color: Theme.line
     }
 }

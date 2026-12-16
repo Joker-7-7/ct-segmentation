@@ -150,7 +150,8 @@ std::vector<LabelMetaData> DentalInferenceJob::resultLabels() const
                       .arg(toothClass),
                   palette[i],
                   true,
-                  true }
+                  true,
+                  toothClass }
             );
         }
     }

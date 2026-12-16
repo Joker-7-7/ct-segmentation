@@ -8,9 +8,16 @@ The DICOM viewer and manual labeling work without model files. **Segment whole C
 
 ## Screenshots
 
+![Four-view workspace with a synthetic CT and 32 imported tooth classes](docs/images/workspace.png)
+
+<details>
+<summary>Dental CT examples from the previous interface</summary>
+
 ![Viewer](docs/images/screenshot-1.jpg)
 
 ![Segmentation](docs/images/screenshot-2.jpg)
+
+</details>
 
 ## Installation
 
@@ -38,11 +45,13 @@ To publish a release, push a new tag matching `vMAJOR.MINOR.PATCH` on the intend
 
 Run `out/build/x64-Release/Segmentation.exe`. Then:
 
-1. Open a DICOM file or a folder containing a scan series.
-2. Add a colored label and select the brush or eraser. Brush shapes include Circle, Square, Sphere, Cube, and adaptive 2D/3D brushes.
+1. Use **Open** to choose a DICOM file or a folder containing a scan series.
+2. Select a label or use **Add label** to choose a color. Dots mark colors that already have a label. Select **Brush** or **Eraser** in the toolbar, then choose a shape and radius in the side panel.
 3. Paint on a slice with the left mouse button. Use the mouse wheel to change the brush radius.
 
-Labels can be renamed, hidden, and deleted. Opening another volume resets the labels. Project saving and segmentation export are not implemented yet.
+The layout buttons switch between four equal views and a large 3D view with three slices. Use the expand button in any view to focus on it. Press **Esc** to restore the previous layout.
+
+Use **Active label** to rename, hide or delete the selection. The eye next to a group toggles all its labels. Opening another volume resets the labels. Project saving and segmentation export are not implemented yet.
 
 ### Automatic segmentation
 
@@ -76,7 +85,9 @@ Keep the [ToothSeg source tree](https://github.com/MIC-DKFZ/ToothSeg) in `D:/pro
 
 Download the published [ToothSeg.zip](https://zenodo.org/records/14893540) separately and extract its `ToothSeg/Dataset121_ToothFairy2_Teeth` and `ToothSeg/Dataset123_ToothFairy2fixed_teeth_spacing02_brd3px` directories into `LocalAssets/toothseg-model/nnUNet_results/`. CMake checks both `fold_5/checkpoint_final.pth` files at build time. Its `ToothSegModelFiles` target copies changed files beside the executable on every build, as with the whole-CT model. `TOOTHSEG_MODEL_DIRECTORY` can override the source directory. `LocalAssets/` is ignored by Git.
 
-To keep the jaws and mandibular canal, run **Segment whole CT** first, then **Segment individual teeth** on the same scan. You can also run ToothSeg directly on an open CT. In **Labels**, use **Select** to edit a tooth or **Visible** to hide it. The 32 tooth classes can include empty labels for missing teeth. Their indices are model classes, not FDI numbers.
+To keep the jaws and mandibular canal, open **Auto-segment** and run **Segment whole CT** first, then **Segment individual teeth** on the same scan. You can also run ToothSeg directly on an open CT. The **Auto-segment** menu includes the CPU and CUDA options.
+
+Select a numbered button under **Upper teeth** or **Lower teeth** to edit that class. Search by label name or class number. ToothSeg assigns classes 1–16 to the upper arch and 17–32 to the lower arch. These indices are independent of FDI numbering and can include empty labels for missing teeth.
 
 If ToothSeg assigns the same class to multiple instances on one arch, the application matches instances to unique classes using the model probabilities. Each arch supports up to 16 labels. When more instances compete, only the best scoring assignment is retained. Run **Segment individual teeth** again to correct class collisions in an older result. Importing an existing mask preserves the class IDs in that file. Tooth surfaces use lighter smoothing to retain narrow gaps and small features.
 
@@ -84,7 +95,7 @@ ToothSeg replaces the grouped or individual tooth labels, including edits made w
 
 The application checks checkpoints beside the executable and, for a local development build, in the repository's `LocalAssets` directory. It reports a missing file instead of downloading weights. On the first run, it creates a Python environment under the application's local user data directory and installs ToothSeg dependencies. Subsequent runs reuse the environment. Internet access may be needed for those dependencies. When CUDA is selected but unavailable to PyTorch, ToothSeg reports the fallback and runs on CPU. A CUDA-enabled PyTorch installation is needed for GPU inference. Enough RAM or GPU memory is required for inference. **Cancel** stops the process and its child processes on Windows.
 
-For an existing ToothSeg result, choose **Import ToothSeg mask** and select its NIfTI file. The import checks dimensions, spacing, origin, direction, and class values (0–32) against the open CT and applies the same merge rules.
+For an existing ToothSeg result, choose **Open → Import ToothSeg mask** and select its NIfTI file. The import checks dimensions, spacing, origin, direction, and class values (0–32) against the open CT and applies the same merge rules.
 
 The progress display reports completed tiles separately for **1/2 Boundaries** and **2/2 Tooth classes**. Both networks run in a single Python worker. It accumulates the tiles in RAM, then samples class probabilities only at detected tooth voxels. This avoids exporting 33 full-resolution probability volumes. Tiles overlap on all devices. The worker reduces tile size on memory-constrained devices. The changed context can affect predictions near tile boundaries. The temporary input is an uncompressed float32 NIfTI file, so allow four bytes per voxel on the temporary drive.
 

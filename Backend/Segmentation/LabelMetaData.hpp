@@ -15,6 +15,8 @@ struct LabelMetaData
     bool isVisible = true;
     // Both dental models mark teeth explicitly. Names and palette IDs can be reused by hand.
     bool isTooth = false;
+    // ToothSeg class 1..32, independent of the palette ID. Zero for all other labels.
+    int toothClass = 0;
     static const std::vector<QColor>& Palette();
     static LabelType EncodeColor(const QColor& color);
 };

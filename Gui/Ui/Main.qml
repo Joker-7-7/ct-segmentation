@@ -1,211 +1,285 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import Vtk 1.0 as Vtk
 import "qrc:/Gui" as App
+import "Theme.js" as Theme
 
 ApplicationWindow {
     id: root
+
     width: 1400
     height: 900
     minimumWidth: 1120
     minimumHeight: 700
     visible: true
-    title: qsTr("Segmentation")
-    color: "#202225"
-    palette.window: "#272a2e"
-    palette.windowText: "white"
-    palette.base: "#35383d"
-    palette.text: "white"
-    palette.button: "#41464c"
-    palette.buttonText: "white"
+    title: qsTr("CT Segmentation")
+    color: Theme.window
+    font.pixelSize: 13
+    palette.window: Theme.panel
+    palette.windowText: Theme.text
+    palette.base: Theme.field
+    palette.text: Theme.text
+    palette.placeholderText: Theme.muted
+    palette.button: Theme.raised
+    palette.buttonText: Theme.text
+    palette.highlight: Theme.selected
+    palette.highlightedText: Theme.bright
+    palette.mid: Theme.line
+    palette.light: Theme.hover
+    palette.midlight: Theme.selected
+    palette.dark: Theme.field
+    palette.toolTipBase: Theme.raised
+    palette.toolTipText: Theme.text
+
     property var dimensions: [1, 1, 1]
-    header: ColumnLayout {
-        spacing: 0
-        RowLayout {
+    readonly property var active: adapter.labels.activeItem
+    readonly property bool hasLabel: adapter.ready && adapter.labels.activeLabel !== 0
+
+    header: App.ToolBar {
+        id: bar
+        segmentation: adapter
+        onOpenFolder: folder.open()
+        onOpenFile: file.open()
+        onImportMask: toothMaskFile.open()
+        onSegmentVolume: replaceDialog.open()
+        onSegmentTeeth: toothSegDialog.open()
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: bar.expanded >= 0
+        onActivated: bar.expanded = -1
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 1
+
+        Rectangle {
+            id: workspace
             Layout.fillWidth: true
-            Layout.margins: 6
-            App.GrayButton {
-                text: qsTr("Open DICOM folder")
-                enabled: !adapter.busy
-                onClicked: folder.open()
+            Layout.fillHeight: true
+            color: Theme.line
+
+            // The scene drains the adapter's render queue. Keep all four VTK items live,
+            // even when a single pane covers the others.
+            function paneBounds(index: int): rect {
+                const gap = 2;
+                if (bar.expanded === index)
+                    return Qt.rect(0, 0, width, height);
+                if (bar.largeModel) {
+                    const left = Math.floor((width - gap) * 0.65);
+                    const row = Math.floor((height - 2 * gap) / 3);
+                    const top = index * (row + gap);
+                    if (index === 3)
+                        return Qt.rect(0, 0, left, height);
+                    return Qt.rect(left + gap, top, width - gap - left, index === 2 ? height - top : row);
+                }
+                const col = Math.floor((width - gap) / 2);
+                const row = Math.floor((height - gap) / 2);
+                const right = index % 2 === 1;
+                const bottom = index >= 2;
+                return Qt.rect(right ? col + gap : 0, bottom ? row + gap : 0,
+                               right ? width - gap - col : col, bottom ? height - gap - row : row);
             }
-            App.GrayButton {
-                text: qsTr("Open DICOM file")
-                enabled: !adapter.busy
-                onClicked: file.open()
+
+            component StudyPane: ViewPane {
+                required property int paneIndex
+                readonly property rect bounds: workspace.paneBounds(paneIndex)
+                expanded: bar.expanded === paneIndex
+                x: bounds.x
+                y: bounds.y
+                width: bounds.width
+                height: bounds.height
+                z: expanded ? 1 : 0
+                enabled: adapter.ready && !adapter.busy && (bar.expanded < 0 || expanded)
+                onToggleExpanded: bar.expanded = expanded ? -1 : paneIndex
             }
-            Label {
-                text: adapter.ready ? qsTr("Left mouse: paint · Wheel: brush radius") : qsTr("Open a DICOM volume to begin")
+
+            StudyPane {
+                id: axialPane
+                paneIndex: 0
+                title: qsTr("Axial")
+                tint: "#5fd7dd"
+                slices: root.dimensions[2]
+                onSliceMoved: value => axial.OnSliderChanged(value)
+                Vtk.AxialSliceItem {
+                    id: axial
+                    anchors.fill: parent
+                    mainScene: scene
+                }
             }
-            Item {
-                Layout.fillWidth: true
+            StudyPane {
+                id: coronalPane
+                paneIndex: 1
+                title: qsTr("Coronal")
+                tint: "#f4b670"
+                slices: root.dimensions[1]
+                onSliceMoved: value => coronal.OnSliderChanged(value)
+                Vtk.CoronalSliceItem {
+                    id: coronal
+                    anchors.fill: parent
+                    mainScene: scene
+                }
             }
-            BusyIndicator {
-                running: adapter.busy
-                visible: running
-                Layout.preferredWidth: 32
-                Layout.preferredHeight: 32
+            StudyPane {
+                id: sagittalPane
+                paneIndex: 2
+                title: qsTr("Sagittal")
+                tint: "#b79bff"
+                slices: root.dimensions[0]
+                onSliceMoved: value => sagittal.OnSliderChanged(value)
+                Vtk.SagittalSliceItem {
+                    id: sagittal
+                    anchors.fill: parent
+                    mainScene: scene
+                }
+            }
+            StudyPane {
+                paneIndex: 3
+                title: qsTr("3D labels")
+                tint: Theme.text
+                Vtk.SceneVtkItem {
+                    id: scene
+                    anchors.fill: parent
+                    axialScene: axial
+                }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                visible: !adapter.ready
+                z: 2
+                color: Theme.window
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 12
+                    Image {
+                        visible: !adapter.busy
+                        Layout.alignment: Qt.AlignHCenter
+                        source: Theme.icon("study")
+                        sourceSize: Qt.size(192, 144)
+                    }
+                    BusyIndicator {
+                        running: adapter.busy
+                        visible: running
+                        Layout.alignment: Qt.AlignHCenter
+                    }
+                    Label {
+                        text: adapter.busy ? qsTr("Opening DICOM…") : qsTr("Open a CT study")
+                        font.pixelSize: 25
+                        font.weight: Font.DemiBold
+                        Layout.alignment: Qt.AlignHCenter
+                    }
+                    Label {
+                        visible: !adapter.busy
+                        text: qsTr("Choose a DICOM series or a single file to start segmentation.")
+                        color: Theme.secondary
+                        font.pixelSize: 14
+                        Layout.alignment: Qt.AlignHCenter
+                    }
+                    RowLayout {
+                        visible: !adapter.busy
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: 12
+                        spacing: 10
+                        AppButton {
+                            text: qsTr("Open folder")
+                            symbol: "folder"
+                            implicitHeight: 40
+                            primary: true
+                            onClicked: folder.open()
+                        }
+                        AppButton {
+                            text: qsTr("Open file")
+                            symbol: "file"
+                            implicitHeight: 40
+                            onClicked: file.open()
+                        }
+                    }
+                }
             }
         }
+        SegmentationsBrowser {
+            id: browser
+            Layout.preferredWidth: 306
+            Layout.fillHeight: true
+            segmentation: adapter
+        }
+    }
+
+    footer: Rectangle {
+        color: Theme.panel
+        implicitHeight: adapter.busy && adapter.ready ? 52 : 36
+        Rectangle {
+            width: parent.width
+            height: 1
+            color: Theme.line
+        }
         RowLayout {
-            Layout.fillWidth: true
-            Layout.margins: 6
-            ButtonGroup {
-                id: dentalDevices
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            spacing: 10
+            Rectangle {
+                visible: !adapter.busy
+                implicitWidth: 10
+                implicitHeight: 10
+                radius: 5
+                color: adapter.ready ? (root.active.labelColor ?? Theme.muted) : Theme.muted
             }
-            App.GrayButton {
-                id: cpuDevice
-                text: "CPU"
-                checkable: true
-                checked: true
-                ButtonGroup.group: dentalDevices
-                enabled: !adapter.busy
+            BusyIndicator {
+                visible: running
+                running: adapter.busy && adapter.ready
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
             }
-            App.GrayButton {
-                id: gpuDevice
-                text: "RTX (CUDA)"
-                checkable: true
-                ButtonGroup.group: dentalDevices
-                enabled: !adapter.busy
+            Label {
+                visible: !adapter.busy
+                text: !adapter.ready ? qsTr("No study open") : (root.active.caption ?? qsTr("No label selected"))
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                Layout.maximumWidth: 240
+                font.weight: Font.Medium
             }
-            App.GrayButton {
-                text: qsTr("Segment whole CT")
-                enabled: adapter.ready && !adapter.busy
-                onClicked: replaceDialog.open()
+            Label {
+                visible: root.hasLabel && !adapter.busy
+                color: root.active.labelVisible ? Theme.secondary : Theme.danger
+                text: !root.active.labelVisible ? qsTr("Hidden · editing disabled")
+                    : adapter.tool === 0 ? qsTr("Navigate")
+                    : (adapter.tool === 1 ? qsTr("Brush") : qsTr("Eraser")) + "  ·  " + adapter.brushRadius + qsTr(" vox  ·  Wheel adjusts radius")
             }
-            App.GrayButton {
-                text: qsTr("Import ToothSeg mask")
-                enabled: adapter.ready && !adapter.busy
-                onClicked: toothMaskFile.open()
+            Label {
+                text: !adapter.ready ? "" : adapter.dentalStatus
+                textFormat: Text.PlainText
+                color: adapter.busy ? Theme.bright : Theme.secondary
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+                horizontalAlignment: adapter.busy ? Text.AlignLeft : Text.AlignRight
+                ToolTip.visible: statusHover.hovered && truncated
+                ToolTip.text: text
+                HoverHandler { id: statusHover }
             }
-            App.GrayButton {
-                text: qsTr("Segment individual teeth")
-                enabled: adapter.ready && !adapter.busy
-                onClicked: toothSegDialog.open()
-            }
-            App.GrayButton {
+            AppButton {
                 text: qsTr("Cancel")
+                symbol: "close"
                 visible: adapter.dentalRunning
                 onClicked: adapter.CancelDentalSegmentation()
             }
-            Label {
-                text: adapter.dentalStatus
-                Layout.fillWidth: true
-                elide: Text.ElideRight
+            AppButton {
+                text: bar.deviceName
+                symbol: "cpu"
+                hint: qsTr("Switch between CPU and RTX (CUDA)")
+                enabled: !adapter.busy
+                onClicked: bar.useGpu = !bar.useGpu
             }
-        }
-        App.ToolBar {
-            Layout.fillWidth: true
-            segmentation: adapter
         }
     }
-    RowLayout {
-        anchors.fill: parent
-        anchors.margins: 8
-        spacing: 8
-        GridLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            columns: 2
-            rows: 2
-            uniformCellWidths: true
-            uniformCellHeights: true
-            columnSpacing: 8
-            rowSpacing: 8
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Label {
-                    text: qsTr("Axial")
-                }
-                Vtk.AxialSliceItem {
-                    id: axial
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    mainScene: scene
-                }
-                Slider {
-                    id: axialSlider
-                    Layout.fillWidth: true
-                    from: 0
-                    to: root.dimensions[2] - 1
-                    stepSize: 1
-                    enabled: adapter.ready && !adapter.busy
-                    onValueChanged: if (adapter.ready)
-                        axial.OnSliderChanged(Math.round(value))
-                }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Label {
-                    text: qsTr("Coronal")
-                }
-                Vtk.CoronalSliceItem {
-                    id: coronal
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    mainScene: scene
-                }
-                Slider {
-                    id: coronalSlider
-                    Layout.fillWidth: true
-                    from: 0
-                    to: root.dimensions[1] - 1
-                    stepSize: 1
-                    enabled: adapter.ready && !adapter.busy
-                    onValueChanged: if (adapter.ready)
-                        coronal.OnSliderChanged(Math.round(value))
-                }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Label {
-                    text: qsTr("Sagittal")
-                }
-                Vtk.SagittalSliceItem {
-                    id: sagittal
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    mainScene: scene
-                }
-                Slider {
-                    id: sagittalSlider
-                    Layout.fillWidth: true
-                    from: 0
-                    to: root.dimensions[0] - 1
-                    stepSize: 1
-                    enabled: adapter.ready && !adapter.busy
-                    onValueChanged: if (adapter.ready)
-                        sagittal.OnSliderChanged(Math.round(value))
-                }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Label {
-                    text: qsTr("3D labels")
-                }
-                Vtk.SceneVtkItem {
-                    id: scene
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    axialScene: axial
-                }
-                Item {
-                    Layout.preferredHeight: axialSlider.implicitHeight
-                }
-            }
-        }
-        App.SegmentationsBrowser {
-            Layout.preferredWidth: 300
-            Layout.fillHeight: true
-            segmentation: adapter
-        }
-    }
+
     Vtk.SegmentationAdapter {
         id: adapter
         axialSlice: axial
@@ -214,12 +288,16 @@ ApplicationWindow {
         mainScene: scene
         onVolumeOpened: function (size) {
             root.dimensions = size;
-            axialSlider.value = Math.floor(size[2] / 2);
-            coronalSlider.value = Math.floor(size[1] / 2);
-            sagittalSlider.value = Math.floor(size[0] / 2);
+            axialPane.slice = Math.floor(size[2] / 2);
+            coronalPane.slice = Math.floor(size[1] / 2);
+            sagittalPane.slice = Math.floor(size[0] / 2);
+            axial.OnSliderChanged(axialPane.slice);
+            coronal.OnSliderChanged(coronalPane.slice);
+            sagittal.OnSliderChanged(sagittalPane.slice);
+            bar.expanded = -1;
         }
         onErrorOccurred: function (message) {
-            errorDialog.text = message;
+            errorDialog.message = message;
             errorDialog.open();
         }
     }
@@ -237,29 +315,30 @@ ApplicationWindow {
         nameFilters: [qsTr("NIfTI masks (*.nii.gz *.nii)")]
         onAccepted: importMaskDialog.open()
     }
-    MessageDialog {
+    NoticeDialog {
         id: importMaskDialog
         title: qsTr("Import ToothSeg mask")
-        text: qsTr("Import individual teeth? This replaces the existing tooth labels and their edits. Other labels keep their voxels, including where they overlap the imported teeth.")
-        buttons: MessageDialog.Ok | MessageDialog.Cancel
+        message: qsTr("Importing replaces existing tooth labels and their edits. Other labels keep their voxels, including where they overlap the imported teeth.")
+        acceptText: qsTr("Import mask")
         onAccepted: adapter.ImportToothSegMask(toothMaskFile.selectedFile.toString())
     }
-    MessageDialog {
+    NoticeDialog {
         id: toothSegDialog
-        title: qsTr("ToothSeg")
-        text: qsTr("Segment individual teeth? This replaces the existing tooth labels and their edits. Other labels keep their voxels, including where they overlap the new teeth. The first run may install Python dependencies.")
-        buttons: MessageDialog.Ok | MessageDialog.Cancel
-        onAccepted: adapter.RunToothSeg(gpuDevice.checked ? "cuda" : "cpu")
+        title: qsTr("Segment individual teeth")
+        message: qsTr("Run ToothSeg on %1? This replaces tooth labels and their edits. Other labels keep their voxels. The first run may install Python dependencies.").arg(bar.deviceName)
+        acceptText: qsTr("Segment teeth")
+        onAccepted: adapter.RunToothSeg(bar.device)
     }
-    MessageDialog {
+    NoticeDialog {
         id: replaceDialog
-        title: qsTr("Dental segmentation")
-        text: qsTr("Segment the whole CT on %1? A successful result replaces the current labels and mask. Cancellation or failure preserves them.").arg(gpuDevice.checked ? gpuDevice.text : cpuDevice.text)
-        buttons: MessageDialog.Ok | MessageDialog.Cancel
-        onAccepted: adapter.RunDentalSegmentation(gpuDevice.checked ? "cuda" : "cpu")
+        title: qsTr("Segment whole CT")
+        message: qsTr("Run segmentation on %1? A successful result replaces all labels and the current mask. Cancellation or failure preserves them.").arg(bar.deviceName)
+        acceptText: qsTr("Segment CT")
+        onAccepted: adapter.RunDentalSegmentation(bar.device)
     }
-    MessageDialog {
+    NoticeDialog {
         id: errorDialog
-        title: qsTr("Segmentation")
+        title: qsTr("Segmentation error")
+        cancellable: false
     }
 }

@@ -52,12 +52,59 @@ void CheckToothSurface()
     check(mesh->GetBounds()[5] > 14.0, "Smoothing erased the tooth cusp");
 }
 
+void CheckLabelGroups()
+{
+    LabelListModel anatomy;
+    anatomy.replace({ { 12, "Upper tooth class 1", QColor(0xFD0007), true, true, 1 },
+                      { 15, "Upper Teeth", QColor(0x22FE07), true, true } });
+    anatomy.rename(12, "Edited");
+    anatomy.setVisible(12, false);
+    check(
+        anatomy.data(anatomy.index(0), LabelListModel::ToothClassRole).toInt() == 1 &&
+            anatomy.data(anatomy.index(1), LabelListModel::IsToothRole).toBool() &&
+            anatomy.data(anatomy.index(1), LabelListModel::ToothClassRole).toInt() == 0,
+        "tooth classification changed after editing"
+    );
+    check(
+        anatomy.activeItem().value("caption") == "Edited" &&
+            !anatomy.activeItem().value("labelVisible").toBool(),
+        "stale active label details"
+    );
+    int visibilityChanges = 0;
+    QObject::connect(&anatomy, &LabelListModel::labelsChanged, [&visibilityChanges] {
+        ++visibilityChanges;
+    });
+    anatomy.setGroupVisible({ 12, 15, 65000 }, false);
+    anatomy.setGroupVisible({ 12, 15 }, false);
+    check(
+        visibilityChanges == 1 && !anatomy.items()[1].isVisible,
+        "group visibility must issue one refresh per change"
+    );
+    anatomy.setGroupVisible({ 12, 15 }, true);
+    check(
+        visibilityChanges == 2 && anatomy.items()[0].isVisible && anatomy.items()[1].isVisible,
+        "batch visibility did not restore the full group"
+    );
+    anatomy.remove(12);
+    check(anatomy.activeItem().value("caption") == "Upper Teeth", "stale selection after removal");
+    anatomy.add(QColor(0xFD0007));
+    anatomy.rename(12, "Upper tooth class 1");
+    check(
+        !anatomy.data(anatomy.index(1), LabelListModel::IsToothRole).toBool() &&
+            anatomy.data(anatomy.index(1), LabelListModel::ToothClassRole).toInt() == 0,
+        "manual label inherited tooth identity"
+    );
+    anatomy.clear();
+    check(anatomy.activeItem().isEmpty(), "stale active label after reset");
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     try
     {
         CheckToothSurface();
+        CheckLabelGroups();
         LabelListModel model;
         check(model.add(QColor("#123456")) == 0, "non-palette color accepted");
         check(model.add(QColor()) == 0, "invalid color accepted");

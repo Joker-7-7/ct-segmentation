@@ -348,6 +348,8 @@ void SegmentationAdapter::OpenDicom(QString url, bool directory)
     setTool(0);
     ready_ = false;
     busy_ = true;
+    dentalStatus_.clear();
+    emit dentalChanged();
     emit readyChanged();
     emit busyChanged();
     Queue([this, url = std::move(url), directory] {
