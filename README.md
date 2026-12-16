@@ -8,16 +8,7 @@ The DICOM viewer and manual labeling work without model files. **Segment whole C
 
 ## Screenshots
 
-![Four-view workspace with a synthetic CT and 32 imported tooth classes](docs/images/workspace.png)
-
-<details>
-<summary>Dental CT examples from the previous interface</summary>
-
-![Viewer](docs/images/screenshot-1.jpg)
-
-![Segmentation](docs/images/screenshot-2.jpg)
-
-</details>
+![Color-coded tooth segmentation on axial, coronal, and sagittal CT slices alongside a 3D model of the teeth](docs/images/tooth-segmentation.png)
 
 ## Installation
 
