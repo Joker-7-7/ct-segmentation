@@ -13,7 +13,8 @@
 LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
     const SegmentationMask& storage,
     const std::set<unsigned short>& requested,
-    const std::set<unsigned short>& teeth
+    const std::set<unsigned short>& teeth,
+    bool pulp
 )
 {
     const auto& mask = storage.mask;
@@ -130,7 +131,15 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
         blurred->SetRadiusFactor(2.0);
 
         auto contour = vtkSmartPointer<vtkFlyingEdges3D>::New();
-        contour->SetInputConnection(blurred->GetOutputPort());
+        if (pulp)
+        {
+            // A Gaussian can erase thin canal branches even if the chamber survives.
+            contour->SetInputData(image);
+        }
+        else
+        {
+            contour->SetInputConnection(blurred->GetOutputPort());
+        }
         contour->SetValue(0, 0.5);
         contour->ComputeScalarsOff();
         contour->ComputeGradientsOff();
@@ -152,7 +161,7 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
         auto smooth = vtkSmartPointer<vtkWindowedSincPolyDataFilter>::New();
         smooth->SetInputData(surface);
         smooth->SetNumberOfIterations(10);
-        smooth->SetPassBand(isTooth ? 0.2 : 0.03);
+        smooth->SetPassBand(isTooth || pulp ? 0.2 : 0.03);
         smooth->NormalizeCoordinatesOn();
         smooth->BoundarySmoothingOff();
         smooth->FeatureEdgeSmoothingOff();

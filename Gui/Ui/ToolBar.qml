@@ -18,6 +18,8 @@ Rectangle {
     signal importMask
     signal segmentVolume
     signal segmentTeeth
+    signal segmentTeethAndPulp
+    signal segmentPulp
 
     implicitHeight: 62
     color: Theme.panel
@@ -135,6 +137,7 @@ Rectangle {
             onClicked: autoMenu.open()
             AppMenu {
                 id: autoMenu
+                width: 280
                 x: autoButton.width - width
                 Controls.MenuItem {
                     text: qsTr("Segment whole CT")
@@ -145,6 +148,17 @@ Rectangle {
                     text: qsTr("Segment individual teeth")
                     icon.source: Theme.icon("teeth")
                     onTriggered: root.segmentTeeth()
+                }
+                Controls.MenuItem {
+                    text: qsTr("Segment teeth and root canals")
+                    icon.source: Theme.icon("teeth")
+                    onTriggered: root.segmentTeethAndPulp()
+                }
+                Controls.MenuItem {
+                    text: qsTr("Segment root canals")
+                    icon.source: Theme.icon("teeth")
+                    enabled: (root.segmentation.labels.activeItem.toothClass ?? 0) > 0
+                    onTriggered: root.segmentPulp()
                 }
                 Controls.MenuSeparator {}
                 Controls.MenuItem {

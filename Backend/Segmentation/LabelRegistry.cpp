@@ -3,7 +3,11 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 
-void LabelRegistry::RenderMask(SegmentationMask& storage, const LabelMetadataStore& metadata)
+void LabelRegistry::RenderMask(
+    SegmentationMask& storage,
+    const LabelMetadataStore& metadata,
+    std::map<unsigned short, SegmentationMask>& pulpLayers
+)
 {
     const auto& mask = storage.mask;
     auto& dirtyLabels = storage.dirtyLabels;
@@ -14,6 +18,13 @@ void LabelRegistry::RenderMask(SegmentationMask& storage, const LabelMetadataSto
     }
     const bool firstSurface = labelActors.empty();
     std::set<unsigned short> requested = dirtyLabels;
+    for (const auto& [id, layer] : pulpLayers)
+    {
+        if (!layer.dirtyLabels.empty())
+        {
+            requested.insert(id);
+        }
+    }
     for (const auto& label : labels)
     {
         if (renderedLabels.count(label.label) == 0)
@@ -30,7 +41,7 @@ void LabelRegistry::RenderMask(SegmentationMask& storage, const LabelMetadataSto
     std::set<unsigned short> teeth;
     for (const auto& label : labels)
     {
-        if (requested.count(label.label))
+        if (requested.count(label.label) && !label.pulpForTooth)
         {
             buildLabels.insert(label.label);
             if (label.isTooth)
@@ -39,7 +50,14 @@ void LabelRegistry::RenderMask(SegmentationMask& storage, const LabelMetadataSto
             }
         }
     }
-    const auto meshes = LabelMeshBuilder::Build(storage, buildLabels, teeth);
+    auto meshes = LabelMeshBuilder::Build(storage, buildLabels, teeth);
+    for (const auto& [id, layer] : pulpLayers)
+    {
+        if (requested.count(id))
+        {
+            meshes.merge(LabelMeshBuilder::Build(layer, { id }, {}, true));
+        }
+    }
     std::map<unsigned short, vtkSmartPointer<vtkActor>> rebuilt;
     for (const auto& entry : meshes)
     {
@@ -74,6 +92,10 @@ void LabelRegistry::RenderMask(SegmentationMask& storage, const LabelMetadataSto
         }
     }
     dirtyLabels.clear();
+    for (auto& entry : pulpLayers)
+    {
+        entry.second.dirtyLabels.clear();
+    }
     UpdateLabelAppearance(metadata);
     if (firstSurface && labelActors.empty() == false)
     {
@@ -96,6 +118,24 @@ void LabelRegistry::ClearSurfaces()
 
 void LabelRegistry::UpdateLabelAppearance(const LabelMetadataStore& metadata)
 {
+    std::set<int> visiblePulp;
+    for (const auto& item : metadata.labels)
+    {
+        if (item.pulpForTooth && item.isVisible && labelActors.count(item.label))
+        {
+            visiblePulp.insert(item.pulpForTooth);
+        }
+    }
+    for (const auto& item : metadata.labels)
+    {
+        const auto actor = labelActors.find(item.label);
+        if (actor != labelActors.end() && item.toothClass)
+        {
+            actor->second->GetProperty()->SetOpacity(
+                visiblePulp.count(item.toothClass) ? 0.2 : 1.0
+            );
+        }
+    }
     for (const auto& entry : labelActors)
     {
         const auto color = metadata.ColorFor(entry.first);

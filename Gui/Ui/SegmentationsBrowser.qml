@@ -24,7 +24,7 @@ Rectangle {
         function onModelReset() {
             search.clear();
             scroller.contentY = 0;
-            structures.collapsed = teeth.collapsed = upper.collapsed = lower.collapsed = false;
+            structures.collapsed = teeth.collapsed = upper.collapsed = lower.collapsed = pulp.collapsed = false;
         }
     }
 
@@ -127,11 +127,15 @@ Rectangle {
                     id: lower
                     title: qsTr("Lower teeth · classes 17–32")
                 }
+                LabelSection {
+                    id: pulp
+                    title: qsTr("Pulp and root canals")
+                }
                 Label {
                     visible: upper.visible || lower.visible
                     width: parent.width
                     color: Theme.muted
-                    text: qsTr("ToothSeg uses class IDs, not FDI numbers.")
+                    text: qsTr("Numbers are ToothSeg class IDs. Select a tooth, then choose Auto-segment → Segment root canals.")
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
                 }
@@ -140,7 +144,7 @@ Rectangle {
                     topPadding: 14
                     wrapMode: Text.WordWrap
                     color: Theme.muted
-                    visible: !root.segmentation.ready || !entries.count || !(structures.visible || teeth.visible || upper.visible || lower.visible)
+                    visible: !root.segmentation.ready || !entries.count || !(structures.visible || teeth.visible || upper.visible || lower.visible || pulp.visible)
                     text: !root.segmentation.ready ? qsTr("Open a CT study to edit labels.") : entries.count ? qsTr("No matching labels") : qsTr("Add a label or run auto-segmentation to start.")
                 }
             }
@@ -215,6 +219,7 @@ Rectangle {
                 font.pixelSize: 12
                 color: root.hasLabel && !root.active.labelVisible ? Theme.danger : Theme.muted
                 text: root.hasLabel && !root.active.labelVisible ? qsTr("Show this label to edit it.")
+                    : root.active.pulpForTooth > 0 ? qsTr("Edits affect only this canal layer within the tooth crop.")
                     : root.segmentation.tool === 2 ? qsTr("Eraser removes only the active label.")
                     : qsTr("The brush overwrites other labels.")
             }
@@ -278,16 +283,19 @@ Rectangle {
             required property bool labelVisible
             required property bool isTooth
             required property int toothClass
-            readonly property bool compact: toothClass > 0
+            required property int pulpForTooth
+            readonly property int classNumber: pulpForTooth || toothClass
+            readonly property bool compact: classNumber > 0
             readonly property bool current: root.labels.activeLabel === colorIndex
-            readonly property LabelSection section: !isTooth ? structures : !compact ? teeth : toothClass <= 16 ? upper : lower
+            readonly property LabelSection section: pulpForTooth ? pulp : !isTooth ? structures
+                : !compact ? teeth : toothClass <= 16 ? upper : lower
             parent: section.entries
             width: compact ? Math.floor((parent.width - 7 * parent.spacing) / 8) : parent.width
             height: compact ? 29 : 34
             padding: 0
             hoverEnabled: true
             readonly property bool matches: compact && /^\d+$/.test(root.query)
-                ? String(toothClass) === root.query : caption.toLowerCase().includes(root.query)
+                ? String(classNumber) === root.query : caption.toLowerCase().includes(root.query)
             visible: matches
             Accessible.name: caption
             ToolTip.visible: hovered && (compact || name.truncated)
@@ -321,7 +329,7 @@ Rectangle {
                     bottomPadding: entry.compact ? 4 : 0
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: entry.compact ? Text.AlignHCenter : Text.AlignLeft
-                    text: entry.compact ? entry.toothClass : entry.caption
+                    text: entry.compact ? entry.classNumber : entry.caption
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: !entry.labelVisible ? Theme.muted : entry.current ? Theme.bright : Theme.text

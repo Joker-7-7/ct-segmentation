@@ -98,6 +98,67 @@ void CheckLabelGroups()
     check(anatomy.activeItem().isEmpty(), "stale active label after reset");
 }
 
+void CheckPulpLayer(ManualSegmentationManager& manager)
+{
+    const auto saved = manager.metadata;
+    constexpr unsigned short tooth = 12, pulp = 15;
+    manager.metadata.labels = { { tooth, "Tooth", QColor(0xFD0007), true, true, 6 },
+                                { pulp, "Canals", QColor(0x22FE07), true, false, 0, 6 } };
+    manager.metadata.activeLabel = pulp;
+    auto& layer = manager.pulpLayers[pulp];
+    layer.mask = SegmentationMask::RLE3Type::New();
+    layer.mask->CopyInformation(manager.storage.mask);
+    layer.mask->SetRegions(SegmentationMask::RLE3Type::RegionType({ { 1, 2, 1 } }, { { 4, 3, 3 } })
+    );
+    layer.mask->Allocate(true);
+    manager.PaintSegment(3, 1, 2, 2, pulp);
+    check(
+        manager.IsPixelSet(2, 3, 1, pulp) && manager.storage.IsPixelSet(2, 3, 1, tooth),
+        "Pulp painting overwrote the tooth"
+    );
+    for (int normal = 0; normal < 3; ++normal)
+    {
+        const int ijk[3] = { 2, 3, 1 };
+        auto rgba = vtkSmartPointer<vtkImageData>::New();
+        rgba->SetDimensions(8, 8, 1);
+        rgba->AllocateScalars(VTK_UNSIGNED_CHAR, 4);
+        std::fill_n(static_cast<unsigned char*>(rgba->GetScalarPointer()), 8 * 8 * 4, 100);
+        auto style = vtkSmartPointer<Backend::Overlay::PaintbrushInteractorStyle>::New();
+        style->SetManager(std::shared_ptr<ManualSegmentationManager>(&manager, [](auto*) {
+        }));
+        style->SetData(rgba);
+        style->SetProjectionType(static_cast<ManualSegmentationManager::ProjectionType>(normal));
+        style->SetSlice(ijk[normal]);
+        const auto pixel = [&] {
+            return static_cast<unsigned char*>(
+                rgba->GetScalarPointer(ijk[normal == 0 ? 1 : 0], ijk[normal == 2 ? 1 : 2], 0)
+            );
+        };
+        check(pixel()[1] > pixel()[0], "Missing cropped pulp overlay");
+        manager.metadata.labels[1].isVisible = false;
+        style->RefreshLabels();
+        check(pixel()[0] > pixel()[1], "Hidden pulp did not reveal the tooth");
+        manager.metadata.labels[1].isVisible = true;
+    }
+    manager.scene.sceneRenderer = vtkSmartPointer<vtkRenderer>::New();
+    manager.RenderMask();
+    const auto parent = manager.scene.labelActors.at(tooth);
+    check(
+        manager.scene.labelActors.count(pulp) && parent->GetProperty()->GetOpacity() < 1,
+        "Pulp surface is absent or occluded"
+    );
+    manager.metadata.labels[1].isVisible = false;
+    manager.UpdateLabelAppearance();
+    check(parent->GetProperty()->GetOpacity() == 1, "Tooth did not regain opacity");
+    manager.RemoveLabel(pulp);
+    check(
+        manager.pulpLayers.empty() && manager.storage.IsPixelSet(2, 3, 1, tooth),
+        "Deleting pulp removed the tooth"
+    );
+    manager.ClearSurfaces();
+    manager.metadata = saved;
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -180,6 +241,7 @@ int main(int argc, char** argv)
             manager.metadata.labels[0].isVisible = true;
             style->SetSlice(dimensions[normal]); // One past end must not read an RLE line.
         }
+        CheckPulpLayer(manager);
         manager.RemoveLabel(red);
         manager.PaintSegment(2, 1, 1, 5, red);
         check(manager.PaintSegment(2, 1, 3, 4, green), "new label span was not written");

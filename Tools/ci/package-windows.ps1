@@ -30,7 +30,8 @@ Copy-Item "$Sdk/LGPL-3.0-only.txt", "$Sdk/GPL-3.0-only.txt" $licenses
 foreach ($file in @(
     'vtkDICOM-9.5.dll', 'vtkGUISupportQt-9.5.dll', 'Qt6OpenGLWidgets.dll',
     'platforms/qwindows.dll', 'imageformats/qsvg.dll', 'qml/QtQuick/Controls/Basic/qmldir',
-    'qml/QtQuick/Dialogs/qmldir', 'toothseg-source/toothseg/datasets/toothfairy2/fdi_pair_distrs.json'
+    'qml/QtQuick/Dialogs/qmldir', 'toothseg-source/toothseg/datasets/toothfairy2/fdi_pair_distrs.json',
+    'toothseg-source/scripts/pulp_inference.py', 'toothseg-source/scripts/EndoPlanner-LICENSE'
 )) {
     if (-not (Test-Path -LiteralPath "$stage/$file" -PathType Leaf)) {
         throw "Missing runtime file: $file"

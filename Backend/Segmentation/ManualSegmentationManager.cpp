@@ -29,6 +29,7 @@ void ManualSegmentationManager::TransformFromProjectionTo3D(
 void ManualSegmentationManager::CreateEmptyMask(SegmentationMask::VTK2ITKFilterType::Pointer reader)
 {
     ClearSurfaces();
+    pulpLayers.clear();
     storage.CreateEmptyMask(reader);
 }
 
@@ -42,7 +43,7 @@ void ManualSegmentationManager::ClearToothSurfaces()
 {
     for (const auto& item : metadata.labels)
     {
-        if (item.isTooth)
+        if (item.isTooth || item.pulpForTooth)
         {
             scene.RemoveLabel(item.label);
             storage.dirtyLabels.erase(item.label);
@@ -52,7 +53,7 @@ void ManualSegmentationManager::ClearToothSurfaces()
 
 void ManualSegmentationManager::RenderMask()
 {
-    scene.RenderMask(storage, metadata);
+    scene.RenderMask(storage, metadata, pulpLayers);
 }
 
 void ManualSegmentationManager::UpdateLabelAppearance()
@@ -62,8 +63,17 @@ void ManualSegmentationManager::UpdateLabelAppearance()
 
 void ManualSegmentationManager::RemoveLabel(unsigned short label)
 {
-    storage.RemoveLabel(label);
+    if (!pulpLayers.erase(label))
+    {
+        storage.RemoveLabel(label);
+    }
     scene.RemoveLabel(label);
+}
+
+SegmentationMask& ManualSegmentationManager::ActiveStorage()
+{
+    const auto layer = pulpLayers.find(metadata.activeLabel);
+    return layer == pulpLayers.end() ? storage : layer->second;
 }
 
 ManualSegmentationManager::PixelData ManualSegmentationManager::ColorFor(unsigned short label) const
@@ -78,31 +88,31 @@ bool ManualSegmentationManager::CanPaint() const
 
 bool ManualSegmentationManager::IsPixelSet(int x, int y, int z, unsigned short expectedValue)
 {
-    return storage.IsPixelSet(x, y, z, expectedValue);
+    return ActiveStorage().IsPixelSet(x, y, z, expectedValue);
 }
 
 bool ManualSegmentationManager::IsSegmentSet(
     int x1, int x2, int y, int z, unsigned short expectedValue
 )
 {
-    return storage.IsSegmentSet(x1, x2, y, z, expectedValue);
+    return ActiveStorage().IsSegmentSet(x1, x2, y, z, expectedValue);
 }
 
 bool ManualSegmentationManager::PaintSegment(int y, int z, int x1, int x2, unsigned short value)
 {
-    return storage.PaintSegment(y, z, x1, x2, value);
+    return ActiveStorage().PaintSegment(y, z, x1, x2, value);
 }
 
 std::vector<std::pair<int, int>> ManualSegmentationManager::FindUncoveredIntervalsInLine(
     int x1, int x2, int y, int z, unsigned short expectedValue
 )
 {
-    return storage.FindUncoveredIntervalsInLine(x1, x2, y, z, expectedValue);
+    return ActiveStorage().FindUncoveredIntervalsInLine(x1, x2, y, z, expectedValue);
 }
 
 std::vector<std::pair<int, int>> ManualSegmentationManager::FindIntervalsWithValue(
     int x1, int x2, int y, int z, unsigned short targetValue
 )
 {
-    return storage.FindIntervalsWithValue(x1, x2, y, z, targetValue);
+    return ActiveStorage().FindIntervalsWithValue(x1, x2, y, z, targetValue);
 }

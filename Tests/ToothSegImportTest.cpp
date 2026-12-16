@@ -1,5 +1,6 @@
 #include "UI/Adapters/DentalInferenceJob.hpp"
 #include "Backend/Segmentation/MergeToothSeg.hpp"
+#include "Backend/Segmentation/PulpSegmentation.hpp"
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QTemporaryDir>
@@ -48,6 +49,7 @@ namespace
         labels[0].isVisible = false;
         labels[2].name = "Renamed group";
         labels.push_back({ manual, "Upper Teeth", teeth.front().color, false });
+        labels.push_back({ teeth[2].label, "Old canals", teeth[2].color, true, false, 0, 3 });
 
         const Mask::BufferType::IndexType row{ { 2, 3 } }, other{ { 3, 3 } };
         auto current = MakeMask();
@@ -150,6 +152,123 @@ namespace
         expectFailure(crowded);
     }
 
+    void CheckPulpCrop()
+    {
+        auto ct = Image::New();
+        ct->SetRegions(Image::RegionType({ { 5, 6, 7 } }, { { 20, 14, 9 } }));
+        const double spacing[] = { 0.5, 1, 1.5 };
+        ct->SetSpacing(spacing);
+        auto direction = ct->GetDirection();
+        direction[0][0] = direction[1][1] = 0;
+        direction[0][1] = -1;
+        direction[1][0] = 1;
+        ct->SetDirection(direction);
+        ct->Allocate(true);
+        ct->SetPixel({ { 11, 12, 11 } }, 1300);
+        auto teeth = Mask::New();
+        teeth->CopyInformation(ct);
+        teeth->SetRegions(ct->GetBufferedRegion());
+        teeth->Allocate(true);
+        const Mask::BufferType::IndexType row{ { 12, 11 } };
+        const Mask::RLLine anatomy{ { 6, 0 }, { 4, 12 }, { 10, 15 } };
+        teeth->GetBuffer()->GetPixel(row) = anatomy;
+        std::vector<LabelMetaData> labels{ { 12, "Edited", QColor(0xFD0007), true, true, 6 },
+                                           { 15, "Other", QColor(0x22FE07), true, true, 7 },
+                                           { 11, "Manual", QColor(0x850000) },
+                                           { 13, "Missing", QColor(0xFD8707), true, true, 8 } };
+        auto crop = PreparePulpInput(*ct, *teeth, labels, 12);
+        const auto id = crop.label.label;
+        Check(crop.label.pulpForTooth == 6 && id == 14, "Invalid pulp label or color collision");
+        Check(
+            crop.image->GetBufferedRegion().GetSize() == Image::SizeType{ { 8, 3, 3 } },
+            "Incorrect physical crop margin"
+        );
+        ct->FillBuffer(0);
+        Check(crop.image->GetPixel({ { 2, 1, 1 } }) == 1300, "Incorrect or shared CT crop");
+        crop.label.name = "Renamed";
+        crop.label.isVisible = false;
+        labels.push_back(crop.label);
+        const auto repeat = PreparePulpInput(*ct, *teeth, labels, 12);
+        Check(
+            repeat.label.label == id && repeat.label.name == "Renamed" && !repeat.label.isVisible,
+            "Repeated inference lost the label identity or edits"
+        );
+        auto prediction = Mask::New();
+        prediction->CopyInformation(crop.image);
+        prediction->SetRegions(crop.image->GetBufferedRegion());
+        prediction->Allocate(true);
+        auto& line = prediction->GetBuffer()->GetPixel({ { 1, 1 } });
+        line = { { 2, 0 }, { 5, id }, { 1, 0 } };
+        auto layer = PlacePulpMask(*teeth, *prediction, 12, id);
+        Check(
+            layer->GetBufferedRegion().GetIndex() == Mask::IndexType{ { 9, 11, 10 } } &&
+                layer->GetDirection() == direction && layer->GetOrigin() == ct->GetOrigin(),
+            "Pulp is misplaced in CT coordinates"
+        );
+        Check(
+            layer->GetBuffer()->GetPixel(row) == Mask::RLLine{ { 2, 0 }, { 4, id }, { 2, 0 } },
+            "Prediction extended into the other tooth"
+        );
+        auto pending = labels;
+        pending.pop_back();
+        auto second = Mask::New();
+        second->CopyInformation(crop.image);
+        second->SetRegions(crop.image->GetBufferedRegion());
+        second->Allocate(true);
+        second->GetBuffer()->GetPixel({ { 1, 1 } }) = { { 6, 0 }, { 2, 1 } };
+        line = { { 2, 0 }, { 5, 1 }, { 1, 0 } };
+        const auto batch = PreparePulpLayers(
+            *teeth, { { 6, prediction }, { 7, second }, { 8, prediction } }, pending
+        );
+        Check(
+            batch.size() == 2 && pending.size() == 6 && pending[4].pulpForTooth == 6 &&
+                pending[5].pulpForTooth == 7 && pending[4].label != pending[5].label,
+            "Incorrect batch mapping or unexpected layer for missing tooth"
+        );
+        const auto other = pending[5].label;
+        Check(
+            batch.at(id).mask->GetBuffer()->GetPixel(row) == layer->GetBuffer()->GetPixel(row) &&
+                batch.at(other).mask->GetBuffer()->GetPixel(row) ==
+                    Mask::RLLine{ { 6, 0 }, { 2, other } },
+            "Batch layers did not follow the merged tooth labels"
+        );
+        auto mustFail = [](auto action) {
+            try
+            {
+                action();
+            }
+            catch (const std::runtime_error&)
+            {
+                return;
+            }
+            throw std::runtime_error("Invalid pulp input or result accepted");
+        };
+        mustFail([&] {
+            PreparePulpInput(*ct, *teeth, labels, 13);
+        });
+        mustFail([&] {
+            PreparePulpInput(*ct, *teeth, labels, 11);
+        });
+        mustFail([&] {
+            PreparePulpLayers(*teeth, { { 32, prediction } }, pending);
+        });
+        line = { { 8, 0 } };
+        mustFail([&] {
+            PlacePulpMask(*teeth, *prediction, 12, id);
+        });
+        line = { { 5, 0 }, { 3, id } };
+        mustFail([&] {
+            PlacePulpMask(*teeth, *prediction, 12, id);
+        });
+        auto origin = prediction->GetOrigin();
+        origin[0] += 0.1;
+        prediction->SetOrigin(origin);
+        mustFail([&] {
+            PlacePulpMask(*teeth, *prediction, 12, id);
+        });
+        Check(teeth->GetBuffer()->GetPixel(row) == anatomy, "Pulp processing modified the tooth");
+    }
+
     Mask::Pointer Import(Image::Pointer source, const QString& path, bool expectSuccess)
     {
         DentalInferenceJob job;
@@ -212,8 +331,74 @@ namespace
         return mask;
     }
 
+    void CheckPulpInference(const QStringList& args)
+    {
+        QCoreApplication::setApplicationName("Segmentation");
+        auto reader = itk::ImageFileReader<Image>::New();
+        reader->SetFileName(args[2].toStdString());
+        reader->Update();
+        Image::Pointer ct = reader->GetOutput();
+        ct->DisconnectPipeline();
+        DentalInferenceJob job;
+        QEventLoop loop;
+        Mask::Pointer result;
+        bool done = false, cancelled = false;
+        QString error;
+        job.progress = [](const QString& message) {
+            std::cout << message.toStdString() << std::endl;
+        };
+        job.completed = [&](auto mask, auto message, bool stopped) {
+            result = mask;
+            error = message;
+            cancelled = stopped;
+            done = true;
+            loop.quit();
+        };
+        auto wait = [&] {
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+            deadline.start(120000);
+            if (!done)
+            {
+                loop.exec();
+            }
+            Check(done, "Pulp job timed out");
+            done = false;
+            if (!error.isEmpty())
+            {
+                throw std::runtime_error(error.toStdString());
+            }
+        };
+        job.importToothSegMask(ct, args[3]);
+        wait();
+        Check(result && !cancelled && job.isToothSeg(), "Missing tooth mask");
+        auto teeth = result;
+        const auto labels = job.resultLabels();
+        const auto toothClass = args[4].toInt();
+        Check(toothClass >= 1 && toothClass <= 32, "Invalid tooth class");
+        const auto tooth = labels.at(toothClass - 1).label;
+        const auto input = PreparePulpInput(*ct, *teeth, labels, tooth);
+        job.startPulp(input, args[5]);
+        job.cancel();
+        wait();
+        Check(cancelled && !result, "Cancelled pulp job returned a result");
+        job.startPulp(input, args[5]);
+        wait();
+        Check(
+            result && !cancelled && job.isPulp() && job.resultLabels().size() == 1,
+            "Unexpected EndoPlanner result"
+        );
+        const auto layer = PlacePulpMask(*teeth, *result, tooth, input.label.label);
+        Check(
+            layer->GetBufferedRegion().GetSize() == input.image->GetBufferedRegion().GetSize(),
+            "Wrong EndoPlanner output dimensions"
+        );
+        std::cout << "Pulp inference passed for tooth class " << toothClass << '\n';
+    }
+
     // Optional integration check with a local CT and the application's deployed models.
-    void CheckInference(const QString& path, const QString& device)
+    void CheckInference(const QString& path, const QString& device, bool withPulp)
     {
         QCoreApplication::setApplicationName("Segmentation");
         auto reader = itk::ImageFileReader<Image>::New();
@@ -243,7 +428,7 @@ namespace
             loop.quit();
         };
         QTimer::singleShot(900000, &loop, &QEventLoop::quit);
-        job.startToothSeg(std::move(source), device);
+        job.startToothSeg(std::move(source), device, withPulp);
         if (!done)
         {
             loop.exec();
@@ -272,6 +457,19 @@ namespace
             Check(width == region.GetSize()[0], "Incomplete inference row");
         }
         Check(!ids.empty() && ids.size() <= 32, "Unexpected number of tooth classes");
+        const auto crops = job.takePulpCrops();
+        if (withPulp)
+        {
+            Check(crops.size() == ids.size(), "Missing or unexpected EndoPlanner crops");
+            auto labels = job.resultLabels();
+            auto layers = PreparePulpLayers(*result, crops, labels);
+            Check(!layers.empty() && labels.size() == 32 + layers.size(), "Missing canal layers");
+            std::cout << "Root canal layers: " << layers.size() << "/" << crops.size() << '\n';
+        }
+        else
+        {
+            Check(crops.empty(), "Unexpected canal predictions in teeth-only mode");
+        }
         std::cout << "ToothSeg inference passed. Nonempty labels: " << ids.size() << '\n';
     }
 }
@@ -281,12 +479,25 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     try
     {
-        if (app.arguments().size() == 4 && app.arguments()[1] == "--infer")
+        if (app.arguments().size() == 4 &&
+            (app.arguments()[1] == "--infer" || app.arguments()[1] == "--combined"))
         {
-            CheckInference(app.arguments()[2], app.arguments()[3]);
+            CheckInference(
+                app.arguments()[2], app.arguments()[3], app.arguments()[1] == "--combined"
+            );
             return 0;
         }
-        Check(app.arguments().size() == 1, "Usage: ToothSegImportTest [--infer input.nii.gz cpu|cuda]");
+        if (app.arguments().size() == 6 && app.arguments()[1] == "--pulp")
+        {
+            CheckPulpInference(app.arguments());
+            return 0;
+        }
+        Check(
+            app.arguments().size() == 1,
+            "Usage: ToothSegImportTest [--infer|--combined input.nii.gz cpu|cuda | --pulp input.nii.gz "
+            "teeth.nii.gz class cpu|cuda]"
+        );
+        CheckPulpCrop();
         QTemporaryDir temporary;
         Check(temporary.isValid(), "Cannot create temporary directory");
         Image::RegionType region;

@@ -23,6 +23,7 @@ namespace Backend::Overlay
 
     private:
         friend class PaintbrushInteractorStyle;
+        void BlendMask(const SegmentationMask::RLE3Type& mask);
         vtkSmartPointer<vtkImageData> imageData_;
         vtkSmartPointer<vtkImageData> copyImageData_ = vtkSmartPointer<vtkImageData>::New();
         int slice_ = 0;

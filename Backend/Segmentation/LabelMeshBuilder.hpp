@@ -12,6 +12,7 @@ public:
     static Meshes Build(
         const SegmentationMask& storage,
         const std::set<unsigned short>& requested,
-        const std::set<unsigned short>& teeth = {}
+        const std::set<unsigned short>& teeth = {},
+        bool pulp = false
     );
 };

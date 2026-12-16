@@ -25,6 +25,8 @@ QVariant LabelListModel::data(const QModelIndex& index, int role) const
             return item.isTooth;
         case ToothClassRole:
             return item.toothClass;
+        case PulpForToothRole:
+            return item.pulpForTooth;
         default:
             return {};
     }
@@ -37,7 +39,8 @@ QHash<int, QByteArray> LabelListModel::roleNames() const
              { LabelRole, "colorIndex" },
              { VisibilityRole, "labelVisible" },
              { IsToothRole, "isTooth" },
-             { ToothClassRole, "toothClass" } };
+             { ToothClassRole, "toothClass" },
+             { PulpForToothRole, "pulpForTooth" } };
 }
 
 QVariantMap LabelListModel::activeItem() const
@@ -49,6 +52,8 @@ QVariantMap LabelListModel::activeItem() const
     }
     const auto& item = items_[row];
     return { { "caption", item.name },
+             { "toothClass", item.toothClass },
+             { "pulpForTooth", item.pulpForTooth },
              { "labelColor", item.color },
              { "labelVisible", item.isVisible } };
 }
@@ -183,11 +188,11 @@ void LabelListModel::clear()
     emit labelsChanged();
 }
 
-void LabelListModel::replace(std::vector<LabelMetaData> items)
+void LabelListModel::replace(std::vector<LabelMetaData> items, int selected)
 {
     beginResetModel();
     items_ = std::move(items);
-    activeLabel_ = items_.empty() ? 0 : items_.front().label;
+    activeLabel_ = rowFor(selected) >= 0 ? selected : (items_.empty() ? 0 : items_.front().label);
     endResetModel();
     emit labelsChanged();
     emit activeLabelChanged();

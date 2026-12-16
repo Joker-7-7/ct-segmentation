@@ -84,7 +84,7 @@ Select a numbered button under **Upper teeth** or **Lower teeth** to edit that c
 
 If ToothSeg assigns the same class to multiple instances on one arch, the application matches instances to unique classes using the model probabilities. Each arch supports up to 16 labels. When more instances compete, only the best scoring assignment is retained. Run **Segment individual teeth** again to correct class collisions in an older result. Importing an existing mask preserves the class IDs in that file. Tooth surfaces use lighter smoothing to retain narrow gaps and small features.
 
-ToothSeg replaces the grouped or individual tooth labels, including edits made with those labels. It can add teeth on background voxels. All other labels, including manually added ones, keep their names, colors, visibility and voxels even where a predicted tooth overlaps them. The current mask stays intact on cancellation, failure, insufficient free colors or a result with no usable tooth voxels. Running **Segment whole CT** again replaces the entire segmentation.
+ToothSeg replaces grouped or individual tooth labels, derived root canal layers and their edits. It can add teeth on background voxels. All other labels, including manually added ones, keep their names, colors, visibility and voxels even where a predicted tooth overlaps them. The current mask stays intact on cancellation, failure, insufficient free colors or a result with no usable tooth voxels. Running **Segment whole CT** again replaces the entire segmentation.
 
 The application checks checkpoints beside the executable and, for a local development build, in the repository's `LocalAssets` directory. It reports a missing file instead of downloading weights. On the first run, it creates a Python environment under the application's local user data directory and installs ToothSeg dependencies. Subsequent runs reuse the environment. Internet access may be needed for those dependencies. When CUDA is selected but unavailable to PyTorch, ToothSeg reports the fallback and runs on CPU. A CUDA-enabled PyTorch installation is needed for GPU inference. Enough RAM or GPU memory is required for inference. **Cancel** stops the process and its child processes on Windows.
 
@@ -92,7 +92,19 @@ For an existing ToothSeg result, choose **Open → Import ToothSeg mask** and se
 
 The progress display reports completed tiles separately for **1/2 Boundaries** and **2/2 Tooth classes**. Both networks run in a single Python worker. It accumulates the tiles in RAM, then samples class probabilities only at detected tooth voxels. This avoids exporting 33 full-resolution probability volumes. Tiles overlap on all devices. The worker reduces tile size on memory-constrained devices. The changed context can affect predictions near tile boundaries. The temporary input is an uncompressed float32 NIfTI file, so allow four bytes per voxel on the temporary drive.
 
-Keep the source assets outside the temporary `out/` directory:
+### Segmenting the pulp chamber and root canals with EndoPlanner
+
+1. Download [STU-NET-S-HM-CLS-V2_2026.pth](https://github.com/ZhyBrian/SlicerEndoPlanner/releases/download/ModelWeights/STU-NET-S-HM-CLS-V2_2026.pth) into `LocalAssets/endoplanner/` before configuring CMake. The build copies the weights into `endoplanner/` beside `Segmentation.exe`. For a packaged build, place the file there directly. The worker verifies SHA-256 `d05487774221bd2ddad71a4ca9c822ef45dc900b0a4b29777276ed3631c389bd` before loading. The checkpoint stays outside Git and the release ZIP.
+2. Choose a mode under **Auto-segment**. Both use the local ToothSeg Python environment and the same CPU/CUDA settings.
+   - **Segment teeth and root canals** runs ToothSeg and then loads EndoPlanner once to process each detected class in sequence. No tooth selection is needed. The status bar reports how many masks passed the overlap check and lists skipped classes. Teeth with rejected or empty predictions remain available. On success the new teeth and canal layers replace previous ones, including edits. Cancellation or an inference error leaves the previous segmentation intact.
+   - **Segment root canals** processes one selected numbered tooth after a ToothSeg run or mask import. Repeating this command replaces only that tooth's canal mask and preserves the layer's name, color and visibility.
+3. Inspect **Pulp and root canals** on the three CT planes and in 3D. The numbered buttons match ToothSeg class IDs. Use the group eye to toggle all canal layers together. Showing a layer makes its tooth translucent. Brush and eraser edits stay in the separate crop. Hiding or removing the layer leaves the tooth intact.
+
+The [EndoPlanner segmentation branch](https://github.com/ZhyBrian/SlicerEndoPlanner) predicts a single mask containing the chamber and canals. It does not label individual branches. The adapter crops the original CT to the selected tooth with a 1 mm margin and maps the prediction back onto the CT grid. Only voxels inside the selected tooth are kept. As a guard against a neighboring tooth, the application rejects empty predictions and predictions with half or more of their voxels outside the selected tooth. This overlap check cannot establish accuracy. Thin branches may be missing or disconnected, particularly on coarse scans. Review the slices before using the result for research.
+
+### Local assets
+
+Keep the source assets outside the temporary `out/` directory.
 
 ```text
 LocalAssets/
@@ -102,6 +114,8 @@ LocalAssets/
 │   ├── onnxruntime-win-x64-1.20.1/   # CPU runtime
 │   └── onnxruntime-win-x64-gpu-1.20.1/  # Optional GPU runtime
 ├── dental-cuda-runtime/              # CUDA and cuDNN files for GPU inference
+├── endoplanner/
+│   └── STU-NET-S-HM-CLS-V2_2026.pth
 └── toothseg-model/
     └── nnUNet_results/               # Dataset121 and Dataset123 checkpoints
 ```
@@ -130,13 +144,16 @@ cmake --build out/build/x64-Release
 ctest --test-dir out/build/x64-Release --output-on-failure
 ```
 
-With the ToothSeg environment already installed, run the numerical tests and optionally check the complete C++ job with a local CT. The first command uses synthetic data. The second runs inference, checks tile progress from both networks and validates the returned mask.
+With the ToothSeg environment installed, run the Python checks on synthetic data. The optional native checks use local models. The EndoPlanner check takes the original CT, its ToothSeg mask, a nonempty class ID and a device. It checks cancellation, inference and placement in the CT grid.
 
 ```powershell
 & "$env:LOCALAPPDATA/Segmentation/ToothSeg/python/Scripts/python.exe" Tests/ToothSegInferenceTest.py
+& "$env:LOCALAPPDATA/Segmentation/ToothSeg/python/Scripts/python.exe" Tests/PulpInferenceTest.py
 & out/build/x64-Release/ToothSegImportTest.exe --infer path/to/ct.nii.gz cuda
+& out/build/x64-Release/ToothSegImportTest.exe --combined path/to/ct.nii.gz cuda
+& out/build/x64-Release/ToothSegImportTest.exe --pulp path/to/ct.nii.gz path/to/teeth.nii.gz 6 cuda
 ```
 
 ## License
 
-The project code is licensed under the [MIT License](LICENSE). Third-party libraries and model files retain their own licenses.
+The project code is licensed under the [MIT License](LICENSE). Third-party libraries and model files retain their own licenses. The EndoPlanner integration adapts the STU-Net segmentation path from [Zhang et al.](https://doi.org/10.1016/j.media.2026.104294) under the [Apache 2.0 license](Tools/EndoPlanner-LICENSE).

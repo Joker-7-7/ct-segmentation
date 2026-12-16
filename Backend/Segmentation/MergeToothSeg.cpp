@@ -27,7 +27,7 @@ namespace
         }
         for (const auto& item : current)
         {
-            if (item.isTooth == false)
+            if (!item.isTooth && !item.pulpForTooth)
             {
                 mapping.at(item.label).preserveCurrent = true;
                 used[item.label] = true;

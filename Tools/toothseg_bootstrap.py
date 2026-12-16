@@ -1,4 +1,4 @@
-"""Run ToothSeg using checkpoints deployed beside the application."""
+"""Run ToothSeg or EndoPlanner using the shared local PyTorch environment."""
 
 import argparse
 import os
@@ -18,6 +18,18 @@ CHECKPOINTS = (
     ("Dataset123_ToothFairy2fixed_teeth_spacing02_brd3px",
      "nnUNetTrainer__nnUNetPlans__3d_fullres_resample_torch_192_bs8_ctnorm"),
 )
+PULP_CHECKPOINT = "STU-NET-S-HM-CLS-V2_2026.pth"
+
+
+def find_pulp_checkpoint(source):
+    deployed = source.parent / "endoplanner" / PULP_CHECKPOINT
+    if deployed.is_file():
+        return deployed
+    for parent in list(source.parents)[:4]:
+        local = parent / "LocalAssets" / "endoplanner" / PULP_CHECKPOINT
+        if local.is_file():
+            return local
+    raise RuntimeError(f"Missing EndoPlanner checkpoint: {deployed}. See README for setup.")
 
 
 def missing_checkpoints(results):
@@ -70,33 +82,44 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pulp", action="store_true")
+    mode.add_argument("--with-pulp", action="store_true")
     args = parser.parse_args()
     try:
         source = args.source.resolve()
-        infer = source / "scripts" / "toothseg_inference.py"
+        name = "EndoPlanner" if args.pulp else "ToothSeg"
+        infer = source / "scripts" / ("pulp_inference.py" if args.pulp else "toothseg_inference.py")
         if not infer.is_file():
-            raise RuntimeError(f"ToothSeg inference script is missing: {infer}")
-        if not (source / "toothseg/datasets/toothfairy2/fdi_pair_distrs.json").is_file():
-            raise RuntimeError(f"Missing ToothSeg source or tooth distributions in {source}")
-        models = find_checkpoints(source)
+            raise RuntimeError(f"{name} inference script is missing: {infer}")
+        if args.pulp:
+            model_args = ["--checkpoint", str(find_pulp_checkpoint(source))]
+        else:
+            if not (source / "toothseg/datasets/toothfairy2/fdi_pair_distrs.json").is_file():
+                raise RuntimeError(f"Missing ToothSeg source or tooth distributions in {source}")
+            models = find_checkpoints(source)
+            model_args = ["--nnunet-results", str(models)]
+            if args.with_pulp:
+                model_args.extend(["--pulp-checkpoint", str(find_pulp_checkpoint(source))])
         cache = args.cache.resolve()
         cache.mkdir(parents=True, exist_ok=True)
         python = prepare_python(cache, source)
-        progress("Loading ToothSeg and PyTorch...")
+        progress(f"Loading {name} and PyTorch...")
         env = os.environ.copy()
         env["PATH"] = str(python.parent) + os.pathsep + env.get("PATH", "")
         env["PYTHONPATH"] = str(source)
-        env["nnUNet_results"] = str(models)
-        env["nnUNet_compile"] = "F"
+        if not args.pulp:
+            env["nnUNet_results"] = str(models)
+            env["nnUNet_compile"] = "F"
         subprocess.run(
             [str(python), "-u", str(infer), str(args.input), str(args.output),
-             "--nnunet-results", str(models), "--device", args.device],
+             *model_args, "--device", args.device],
             env=env,
             check=True,
         )
         return 0
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-        print(f"ToothSeg setup/inference failed: {error}", file=sys.stderr, flush=True)
+        print(f"Segmentation setup/inference failed: {error}", file=sys.stderr, flush=True)
         return 1
 
 

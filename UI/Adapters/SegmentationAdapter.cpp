@@ -36,13 +36,23 @@ SegmentationAdapter::SegmentationAdapter() :
             }
             auto metadata = dentalJob_->resultLabels();
             const bool mergeTeeth = dentalJob_->isToothSeg();
+            const bool pulp = dentalJob_->isPulp();
             const auto source = dentalSource_;
             dentalRunning_ =
                 false; // Inference is finished; the following commit is not cancellable.
             dentalStatus_ = "Applying segmentation...";
             emit dentalChanged();
-            Queue([this, mask, metadata = std::move(metadata), mergeTeeth, source]() mutable {
+            Queue([this,
+                   mask,
+                   metadata = std::move(metadata),
+                   mergeTeeth,
+                   pulp,
+                   source,
+                   crops = dentalJob_->takePulpCrops()]() mutable {
                 std::vector<LabelMetaData> guiMetadata;
+                std::map<unsigned short, SegmentationMask> layers;
+                QString summary = "Segmentation complete.";
+                unsigned short selected = 0;
                 try
                 {
                     if (mainScene_ == nullptr || mainScene_->sceneData == nullptr ||
@@ -52,17 +62,85 @@ SegmentationAdapter::SegmentationAdapter() :
                             "The CT changed before the result could be applied."
                         );
                     }
+                    if ((mergeTeeth || pulp) && !manager_->storage.mask)
+                    {
+                        throw std::runtime_error("The current segmentation is unavailable.");
+                    }
                     if (mergeTeeth)
                     {
-                        if (manager_->storage.mask == nullptr)
-                        {
-                            throw std::runtime_error("The current segmentation is unavailable.");
-                        }
                         MergeToothSeg(
                             *manager_->storage.mask, manager_->metadata.labels, *mask, metadata
                         );
+                        // Allocate canal colors after the merge has resolved tooth palette IDs.
+                        if (!crops.empty())
+                        {
+                            layers = PreparePulpLayers(*mask, crops, metadata);
+                            summary = QString("Root canals in %1 of %2 teeth.")
+                                          .arg(layers.size())
+                                          .arg(crops.size());
+                            QStringList skipped;
+                            for (const auto& entry : crops)
+                            {
+                                if (std::none_of(
+                                        metadata.begin(),
+                                        metadata.end(),
+                                        [&entry](const auto& item) {
+                                            return item.pulpForTooth == entry.first;
+                                        }
+                                    ))
+                                {
+                                    skipped.append(QString::number(entry.first));
+                                }
+                            }
+                            if (!skipped.isEmpty())
+                            {
+                                summary += " Skipped classes " + skipped.join(", ") + ".";
+                            }
+                        }
                     }
-                    guiMetadata = metadata;
+                    selected = metadata.front().label;
+                    if (pulp)
+                    {
+                        const auto label = metadata.front();
+                        metadata = manager_->metadata.labels;
+                        const auto parent = std::find_if(
+                            metadata.begin(),
+                            metadata.end(),
+                            [&label](const auto& item) {
+                                return item.isTooth && item.toothClass == label.pulpForTooth;
+                            }
+                        );
+                        if (parent == metadata.end())
+                        {
+                            throw std::runtime_error("The selected tooth is no longer available.");
+                        }
+                        SegmentationMask layer;
+                        layer.mask =
+                            PlacePulpMask(*manager_->storage.mask, *mask, parent->label, selected);
+                        layer.dirtyLabels.insert(selected);
+                        const auto previous = std::find_if(
+                            metadata.begin(),
+                            metadata.end(),
+                            [selected](const auto& item) {
+                                return item.label == selected;
+                            }
+                        );
+                        if (previous == metadata.end())
+                        {
+                            metadata.push_back(label);
+                        }
+                        else if (previous->pulpForTooth != label.pulpForTooth)
+                        {
+                            throw std::runtime_error("The root canal label is no longer available."
+                            );
+                        }
+                        guiMetadata = metadata;
+                        manager_->pulpLayers.insert_or_assign(selected, std::move(layer));
+                    }
+                    else
+                    {
+                        guiMetadata = metadata;
+                    }
                 }
                 catch (const std::exception& e)
                 {
@@ -75,18 +153,21 @@ SegmentationAdapter::SegmentationAdapter() :
                     );
                     return;
                 }
-                // The previous labels survive every failure before this commit.
-                if (mergeTeeth)
+                if (!pulp)
                 {
-                    manager_->ClearToothSurfaces();
+                    if (mergeTeeth)
+                    {
+                        manager_->ClearToothSurfaces();
+                    }
+                    else
+                    {
+                        manager_->ClearSurfaces();
+                    }
+                    manager_->pulpLayers = std::move(layers);
+                    manager_->storage.mask = mask;
                 }
-                else
-                {
-                    manager_->ClearSurfaces();
-                }
-                manager_->storage.mask = mask;
                 manager_->metadata.labels = std::move(metadata);
-                manager_->metadata.activeLabel = manager_->metadata.labels.front().label;
+                manager_->metadata.activeLabel = selected;
                 QString surfaceError;
                 try
                 {
@@ -99,10 +180,11 @@ SegmentationAdapter::SegmentationAdapter() :
                 RefreshSlices();
                 QMetaObject::invokeMethod(
                     this,
-                    [this, metadata = std::move(guiMetadata), surfaceError]() mutable {
-                        labels_.replace(std::move(metadata));
+                    [this, metadata = std::move(guiMetadata), surfaceError, selected, summary](
+                    ) mutable {
+                        labels_.replace(std::move(metadata), selected);
                         dentalStatus_ = surfaceError.isEmpty()
-                                            ? "Segmentation complete."
+                                            ? summary
                                             : "Segmentation applied; 3D surface failed.";
                         FinishDental();
                         if (surfaceError.isEmpty() == false)
@@ -533,6 +615,28 @@ void SegmentationAdapter::RunDentalSegmentation(QString device)
 
 void SegmentationAdapter::RunToothSeg(QString device)
 {
+    RunPythonSegmentation(std::move(device), 0);
+}
+
+void SegmentationAdapter::RunTeethAndPulp(QString device)
+{
+    RunPythonSegmentation(std::move(device), 0, true);
+}
+
+void SegmentationAdapter::RunPulpSegmentation(QString device)
+{
+    if (!labels_.activeLabel())
+    {
+        emit errorOccurred("Select an individual ToothSeg tooth first.");
+        return;
+    }
+    RunPythonSegmentation(std::move(device), static_cast<unsigned short>(labels_.activeLabel()));
+}
+
+void SegmentationAdapter::RunPythonSegmentation(
+    QString device, unsigned short toothId, bool withPulp
+)
+{
     if (ready_ == false || busy_ || mainScene_ == nullptr)
     {
         return;
@@ -541,11 +645,11 @@ void SegmentationAdapter::RunToothSeg(QString device)
     busy_ = true;
     dentalRunning_ = true;
     dentalCancelRequested_ = false;
-    dentalStatus_ = "Copying CT...";
+    dentalStatus_ = toothId ? "Cropping the selected tooth..." : "Copying CT...";
     emit busyChanged();
     emit dentalChanged();
-    Queue([this, device] {
-        DentalInferenceJob::Image::Pointer snapshot;
+    Queue([this, device, toothId, withPulp] {
+        PulpInput input;
         SegmentationMask::VTK2ITKFilterType::Pointer source;
         QString error;
         try
@@ -556,11 +660,27 @@ void SegmentationAdapter::RunToothSeg(QString device)
                 throw std::runtime_error("No CT volume is available.");
             }
             source = mainScene_->sceneData->vtk2itk;
-            auto copy = itk::ImageDuplicator<DentalInferenceJob::Image>::New();
-            copy->SetInputImage(source->GetOutput());
-            copy->Update();
-            snapshot = copy->GetOutput();
-            snapshot->DisconnectPipeline();
+            if (toothId)
+            {
+                if (!manager_->storage.mask)
+                {
+                    throw std::runtime_error("Run ToothSeg or import a tooth mask first.");
+                }
+                input = PreparePulpInput(
+                    *source->GetOutput(),
+                    *manager_->storage.mask,
+                    manager_->metadata.labels,
+                    toothId
+                );
+            }
+            else
+            {
+                auto copy = itk::ImageDuplicator<DentalInferenceJob::Image>::New();
+                copy->SetInputImage(source->GetOutput());
+                copy->Update();
+                input.image = copy->GetOutput();
+                input.image->DisconnectPipeline();
+            }
         }
         catch (const std::exception& e)
         {
@@ -568,7 +688,7 @@ void SegmentationAdapter::RunToothSeg(QString device)
         }
         QMetaObject::invokeMethod(
             this,
-            [this, snapshot, source, error, device] {
+            [this, input = std::move(input), source, error, device, toothId, withPulp]() mutable {
                 if (error.isEmpty() == false)
                 {
                     FinishDental(error);
@@ -581,7 +701,14 @@ void SegmentationAdapter::RunToothSeg(QString device)
                     return;
                 }
                 dentalSource_ = source;
-                dentalJob_->startToothSeg(snapshot, device);
+                if (toothId)
+                {
+                    dentalJob_->startPulp(std::move(input), device);
+                }
+                else
+                {
+                    dentalJob_->startToothSeg(std::move(input.image), device, withPulp);
+                }
             },
             Qt::QueuedConnection
         );

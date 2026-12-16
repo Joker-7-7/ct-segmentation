@@ -133,7 +133,7 @@ void PaintbrushInteractorStyle::OnLeftButtonUp()
     mode = PaintMode::None;
     if (context_.strokeChanged_ && context_.segmentationManager_)
     {
-        context_.segmentationManager_->storage.mask->Modified();
+        context_.segmentationManager_->ActiveStorage().mask->Modified();
         context_.segmentationManager_->maskChanged();
         context_.strokeChanged_ = false;
     }
@@ -230,7 +230,7 @@ void PaintbrushInteractorStyle::Configure(int shape, double radius, bool erase)
 {
     if (context_.strokeChanged_ && context_.segmentationManager_)
     {
-        context_.segmentationManager_->storage.mask->Modified();
+        context_.segmentationManager_->ActiveStorage().mask->Modified();
         context_.segmentationManager_->maskChanged();
     }
     context_.strokeChanged_ = false;

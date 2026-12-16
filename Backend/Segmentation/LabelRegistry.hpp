@@ -9,7 +9,11 @@
 class LabelRegistry
 {
 public:
-    void RenderMask(SegmentationMask& storage, const LabelMetadataStore& metadata);
+    void RenderMask(
+        SegmentationMask& storage,
+        const LabelMetadataStore& metadata,
+        std::map<unsigned short, SegmentationMask>& pulpLayers
+    );
     void ClearSurfaces();
     void RemoveLabel(unsigned short label);
     void UpdateLabelAppearance(const LabelMetadataStore& metadata);

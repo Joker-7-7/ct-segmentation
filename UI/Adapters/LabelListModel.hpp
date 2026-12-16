@@ -18,7 +18,8 @@ public:
         LabelRole,
         VisibilityRole,
         IsToothRole,
-        ToothClassRole
+        ToothClassRole,
+        PulpForToothRole
     };
     explicit LabelListModel(QObject* parent = nullptr) :
         QAbstractListModel(parent)
@@ -47,7 +48,7 @@ public:
     Q_INVOKABLE void remove(int label);
     Q_INVOKABLE bool containsColor(QColor color) const;
     void clear();
-    void replace(std::vector<LabelMetaData> items);
+    void replace(std::vector<LabelMetaData> items, int selected = 0);
 signals:
     void activeLabelChanged();
     void activeItemChanged();

@@ -88,6 +88,7 @@ jobs:
           python -m pip install nnunetv2==2.8.1 acvl-utils==0.2.7 nibabel==5.5.0
           $env:PYTHONPATH = "$env:GITHUB_WORKSPACE/out/ci/toothseg-source"
           python -B Tests/ToothSegInferenceTest.py
+          python -B Tests/PulpInferenceTest.py
           python Tools/validate_dental_resampling.py out/ci/DentalResampleProbe.exe
 
       - name: Package Windows x64

@@ -232,7 +232,8 @@ def infer(input_path, output_path, models, device):
     progress("Assigning tooth classes...")
     distributions = Path(__file__).resolve().parents[1] / "toothseg/datasets/toothfairy2/fdi_pair_distrs.json"
     result = number_teeth(instances, points, probabilities, spacing, distributions)
-    write_mask(original, canonical.affine, result, output_path)
+    restored = write_mask(original, canonical.affine, result, output_path)
+    return original, restored, device
 
 
 def write_mask(original, canonical_affine, result, output_path):
@@ -247,6 +248,7 @@ def write_mask(original, canonical_affine, result, output_path):
     output = nib.Nifti1Image(restored, original.affine, header=header)
     output.header.set_slope_inter(1, 0)
     nib.save(output, output_path)
+    return restored
 
 
 if __name__ == "__main__":
@@ -254,6 +256,11 @@ if __name__ == "__main__":
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--nnunet-results", type=Path, required=True)
+    parser.add_argument("--pulp-checkpoint", type=Path)
     parser.add_argument("--device", choices=("cpu", "cuda"), required=True)
     args = parser.parse_args()
-    infer(args.input, args.output, args.nnunet_results, torch.device(args.device))
+    original, teeth, device = infer(args.input, args.output, args.nnunet_results, torch.device(args.device))
+    if args.pulp_checkpoint:
+        # Release ToothSeg's large temporaries before loading the single-tooth network.
+        from pulp_inference import predict_all
+        predict_all(original, teeth, args.output.parent, args.pulp_checkpoint, device)

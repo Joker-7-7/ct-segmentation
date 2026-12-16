@@ -46,6 +46,8 @@ namespace UI::Adapters
         QString dentalStatus() const;
         Q_INVOKABLE void RunDentalSegmentation(QString device);
         Q_INVOKABLE void RunToothSeg(QString device);
+        Q_INVOKABLE void RunTeethAndPulp(QString device);
+        Q_INVOKABLE void RunPulpSegmentation(QString device);
         Q_INVOKABLE void ImportToothSegMask(QString url);
         Q_INVOKABLE void CancelDentalSegmentation();
         void setAxialSlice(Dicom::Viewer::Slicer::AbstractSliceItem* item);
@@ -68,6 +70,7 @@ namespace UI::Adapters
         Q_INVOKABLE void OpenDicom(QString url, bool directory);
 
     private:
+        void RunPythonSegmentation(QString device, unsigned short toothId, bool withPulp = false);
         void FinishDental(QString error = {});
         void Queue(Task task);
         void ApplyBrush();

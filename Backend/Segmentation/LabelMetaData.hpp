@@ -17,6 +17,8 @@ struct LabelMetaData
     bool isTooth = false;
     // ToothSeg class 1..32, independent of the palette ID. Zero for all other labels.
     int toothClass = 0;
+    // EndoPlanner overlay for this ToothSeg class. Zero for all other labels.
+    int pulpForTooth = 0;
     static const std::vector<QColor>& Palette();
     static LabelType EncodeColor(const QColor& color);
 };

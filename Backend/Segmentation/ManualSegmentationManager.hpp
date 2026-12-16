@@ -60,6 +60,9 @@ public:
     );
 
     SegmentationMask storage;
+    // Independent CT-indexed crops, keyed by their editable label ID.
+    std::map<unsigned short, SegmentationMask> pulpLayers;
+    SegmentationMask& ActiveStorage();
     LabelMetadataStore metadata;
     LabelRegistry scene;
 };

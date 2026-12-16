@@ -5,6 +5,7 @@
 #include <QStandardPaths>
 #include <itkImageFileWriter.h>
 #include <itkImageFileReader.h>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -19,7 +20,7 @@ DentalInferenceJob::DentalInferenceJob(QObject* parent) :
         while (process_.canReadLine())
         {
             auto line = process_.readLine().trimmed();
-            if (toothSegMask_)
+            if (kind_ != Kind::WholeCt)
             {
                 if (line.startsWith(prefix) == false)
                 {
@@ -99,7 +100,7 @@ void DentalInferenceJob::stopProcess()
         return;
     }
 #ifdef Q_OS_WIN
-    if (toothSegMask_)
+    if (kind_ != Kind::WholeCt)
     {
         QProcess::execute(
             "taskkill", { "/PID", QString::number(process_.processId()), "/T", "/F" }
@@ -130,7 +131,11 @@ std::vector<LabelMetaData> DentalInferenceJob::labels()
 
 std::vector<LabelMetaData> DentalInferenceJob::resultLabels() const
 {
-    if (toothSegMask_ == false)
+    if (isPulp())
+    {
+        return { pulpLabel_ };
+    }
+    if (!isToothSeg())
     {
         return labels();
     }
@@ -170,7 +175,7 @@ void DentalInferenceJob::importToothSegMask(Image::Pointer snapshot, QString pat
     }
     active_ = true;
     cancelled_ = false;
-    toothSegMask_ = true;
+    kind_ = Kind::Teeth;
     source_ = snapshot;
     processError_.clear();
     if (snapshot == nullptr || QFileInfo::exists(path) == false)
@@ -189,7 +194,7 @@ void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, 
     }
     active_ = true;
     cancelled_ = false;
-    toothSegMask_ = false;
+    kind_ = Kind::WholeCt;
     processError_.clear();
     source_ = snapshot;
     try
@@ -265,7 +270,28 @@ void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, 
     }
 }
 
-void DentalInferenceJob::startToothSeg(Image::Pointer snapshot, QString device)
+PulpCrops DentalInferenceJob::takePulpCrops()
+{
+    PulpCrops crops;
+    crops.swap(pulpCrops_);
+    return crops;
+}
+
+void DentalInferenceJob::startToothSeg(Image::Pointer snapshot, QString device, bool withPulp)
+{
+    startPython(
+        std::move(snapshot), std::move(device), withPulp ? Kind::TeethAndPulp : Kind::Teeth, {}
+    );
+}
+
+void DentalInferenceJob::startPulp(PulpInput input, QString device)
+{
+    startPython(std::move(input.image), std::move(device), Kind::Pulp, std::move(input.label));
+}
+
+void DentalInferenceJob::startPython(
+    Image::Pointer snapshot, QString device, Kind kind, LabelMetaData pulp
+)
 {
     if (active_)
     {
@@ -273,7 +299,8 @@ void DentalInferenceJob::startToothSeg(Image::Pointer snapshot, QString device)
     }
     active_ = true;
     cancelled_ = false;
-    toothSegMask_ = true;
+    kind_ = kind;
+    pulpLabel_ = std::move(pulp);
     processError_.clear();
     try
     {
@@ -302,7 +329,7 @@ void DentalInferenceJob::startToothSeg(Image::Pointer snapshot, QString device)
             return;
         }
         // The IO thread owns the CT copy until the write completes. Validation needs only
-        // geometry, so release the voxel buffer before loading the two networks.
+        // geometry, so release the voxel buffer before loading the networks.
         source_ = Image::New();
         source_->CopyInformation(snapshot);
         source_->SetRegions(snapshot->GetLargestPossibleRegion());
@@ -315,9 +342,19 @@ void DentalInferenceJob::startToothSeg(Image::Pointer snapshot, QString device)
         }
         arguments << "-u" << script << input << output << "--source" << sourceDirectory << "--cache"
                   << cache << "--device" << device;
+        if (isPulp())
+        {
+            arguments << "--pulp";
+        }
+        else if (kind_ == Kind::TeethAndPulp)
+        {
+            arguments << "--with-pulp";
+        }
         if (progress)
         {
-            progress("Writing CT for ToothSeg...");
+            progress(
+                isPulp() ? "Writing tooth crop for EndoPlanner..." : "Writing CT for ToothSeg..."
+            );
         }
         join();
         io_ = std::thread([this, snapshot, input, python, arguments] {
@@ -379,6 +416,10 @@ void DentalInferenceJob::finish(Mask::Pointer mask, QString error)
     }
     join();
     active_ = false;
+    if (kind_ != Kind::TeethAndPulp || !mask || cancelled_)
+    {
+        pulpCrops_.clear();
+    }
     source_ = nullptr;
     directory_.reset();
     if (completed)
@@ -404,26 +445,46 @@ void DentalInferenceJob::loadResult(QString path)
         finish({}, QString::fromUtf8(e.what()));
         return;
     }
-    const bool toothSegMask = toothSegMask_;
     join();
-    io_ = std::thread([this, path = std::move(path), source, metadata, toothSegMask] {
+    const bool withPulp = kind_ == Kind::TeethAndPulp;
+    io_ = std::thread([this,
+                       path = std::move(path),
+                       source,
+                       metadata = std::move(metadata),
+                       withPulp] {
         QString error;
         Mask::Pointer result;
-        try
-        {
+        PulpCrops crops;
+        std::array<bool, 33> found{};
+        auto readMask = [&](const QString& file, bool crop) {
             using LabelImage = itk::Image<unsigned short, 3>;
             auto reader = itk::ImageFileReader<LabelImage>::New();
-            reader->SetFileName(path.toStdString());
+            reader->SetFileName(file.toStdString());
             reader->Update();
             const auto image = reader->GetOutput();
-            if (image->GetLargestPossibleRegion() != source->GetLargestPossibleRegion())
+            const auto region = image->GetLargestPossibleRegion();
+            auto origin = source->GetOrigin();
+            if (crop)
+            {
+                // Snap NIfTI float coordinates to the original CT grid after validating them.
+                Image::IndexType first;
+                if (!source->TransformPhysicalPointToIndex(image->GetOrigin(), first) ||
+                    !source->GetLargestPossibleRegion().IsInside(
+                        Image::RegionType(first, region.GetSize())
+                    ))
+                {
+                    throw std::runtime_error("EndoPlanner returned a crop outside the CT.");
+                }
+                source->TransformIndexToPhysicalPoint(first, origin);
+            }
+            else if (region != source->GetLargestPossibleRegion())
             {
                 throw std::runtime_error("Inference mask dimensions do not match the CT");
             }
             for (int a = 0; a < 3; ++a)
             {
                 if (std::abs(image->GetSpacing()[a] - source->GetSpacing()[a]) > 1e-5 ||
-                    std::abs(image->GetOrigin()[a] - source->GetOrigin()[a]) > 1e-3)
+                    std::abs(image->GetOrigin()[a] - origin[a]) > 1e-3)
                 {
                     throw std::runtime_error("Inference mask geometry does not match the CT");
                 }
@@ -436,18 +497,18 @@ void DentalInferenceJob::loadResult(QString path)
                     }
                 }
             }
-            const auto region = source->GetLargestPossibleRegion();
             const auto size = region.GetSize();
             const auto start = region.GetIndex();
             if (size[0] > std::numeric_limits<unsigned short>::max())
             {
                 throw std::runtime_error("CT rows exceed the mask format capacity");
             }
-            result = Mask::New();
-            result->CopyInformation(source);
-            result->SetRegions(region);
-            result->Allocate(true);
-            result->SetOnTheFlyCleanup(true);
+            auto mask = Mask::New();
+            mask->CopyInformation(source);
+            mask->SetOrigin(origin);
+            mask->SetRegions(region);
+            mask->Allocate(true);
+            mask->SetOnTheFlyCleanup(true);
             const auto pixels = image->GetBufferPointer();
             for (std::size_t z = 0; z < size[2]; ++z)
             {
@@ -456,18 +517,19 @@ void DentalInferenceJob::loadResult(QString path)
                     Mask::BufferType::IndexType index;
                     index[0] = start[1] + y;
                     index[1] = start[2] + z;
-                    auto& line = result->GetBuffer()->GetPixel(index);
+                    auto& line = mask->GetBuffer()->GetPixel(index);
                     line.clear();
                     for (std::size_t x = 0; x < size[0]; ++x)
                     {
                         const auto value = pixels[(z * size[1] + y) * size[0] + x];
-                        if (value > (toothSegMask ? 32 : 5))
+                        if (value > (crop ? 1 : metadata.size()))
                         {
                             throw std::runtime_error(
                                 "Inference returned an unknown anatomical label"
                             );
                         }
-                        const unsigned short mapped = value ? metadata[value - 1].label : 0;
+                        const unsigned short mapped =
+                            crop || !value ? value : metadata[value - 1].label;
                         if (line.empty() == false && line.back().second == mapped)
                         {
                             ++line.back().first;
@@ -475,7 +537,29 @@ void DentalInferenceJob::loadResult(QString path)
                         else
                         {
                             line.emplace_back(1, mapped);
+                            if (withPulp && !crop)
+                            {
+                                found[value] = true;
+                            }
                         }
+                    }
+                }
+            }
+            return mask;
+        };
+        try
+        {
+            result = readMask(path, false);
+            if (withPulp)
+            {
+                const auto directory = QFileInfo(path).dir();
+                for (int toothClass = 1; toothClass <= 32; ++toothClass)
+                {
+                    if (found[toothClass])
+                    {
+                        const auto file =
+                            directory.filePath(QString("pulp-%1.nii.gz").arg(toothClass));
+                        crops.emplace(toothClass, readMask(file, true));
                     }
                 }
             }
@@ -487,7 +571,8 @@ void DentalInferenceJob::loadResult(QString path)
         }
         QMetaObject::invokeMethod(
             this,
-            [this, result, error] {
+            [this, result, error, crops = std::move(crops)]() mutable {
+                pulpCrops_ = std::move(crops);
                 finish(cancelled_ ? Mask::Pointer{} : result, error);
             },
             Qt::QueuedConnection

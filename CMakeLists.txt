@@ -67,9 +67,11 @@ else()
 endif()
 
 if(CMAKE_CONFIGURATION_TYPES)
+    set(ENDOPLANNER_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/endoplanner")
     set(TOOTHSEG_MODEL_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/toothseg-model/nnUNet_results")
     set(TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/toothseg-source/scripts")
 else()
+    set(ENDOPLANNER_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/endoplanner")
     set(TOOTHSEG_MODEL_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/toothseg-model/nnUNet_results")
     set(TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/toothseg-source/scripts")
 endif()
@@ -78,6 +80,8 @@ add_custom_target(ToothSegModelFiles ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/Tools/toothseg_bootstrap.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/Tools/toothseg_inference.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Tools/pulp_inference.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Tools/EndoPlanner-LICENSE"
         "${TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY}"
     COMMAND ${CMAKE_COMMAND}
         "-DTOOTHSEG_MODEL_SOURCE=${TOOTHSEG_MODEL_DIRECTORY}"
@@ -86,6 +90,17 @@ add_custom_target(ToothSegModelFiles ALL
     COMMENT "Copying ToothSeg checkpoints next to Segmentation when available"
     VERBATIM)
 add_dependencies(${PROJECT_NAME} ToothSegModelFiles)
+
+set(ENDOPLANNER_MODEL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/endoplanner" CACHE PATH "EndoPlanner checkpoint directory")
+set(ENDOPLANNER_CHECKPOINT "${ENDOPLANNER_MODEL_DIRECTORY}/STU-NET-S-HM-CLS-V2_2026.pth")
+if(EXISTS "${ENDOPLANNER_CHECKPOINT}")
+    add_custom_target(EndoPlannerModelFiles ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${ENDOPLANNER_DEPLOY_DIRECTORY}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ENDOPLANNER_CHECKPOINT}" "${ENDOPLANNER_DEPLOY_DIRECTORY}"
+        COMMENT "Copying EndoPlanner checkpoint next to Segmentation"
+        VERBATIM)
+    add_dependencies(${PROJECT_NAME} EndoPlannerModelFiles)
+endif()
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${Boost_INCLUDE_DIR})
 
@@ -127,6 +142,7 @@ if(SEGMENTATION_BUILD_TESTS)
         Tests/ToothSegImportTest.cpp
         UI/Adapters/DentalInferenceJob.cpp UI/Adapters/DentalInferenceJob.hpp
         Backend/Segmentation/MergeToothSeg.cpp
+        Backend/Segmentation/PulpSegmentation.cpp
         Backend/Segmentation/LabelMetaData.cpp)
     target_link_libraries(ToothSegImportTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${VTK_LIBRARIES})
     target_include_directories(ToothSegImportTest PRIVATE ${Boost_INCLUDE_DIR})

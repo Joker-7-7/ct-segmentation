@@ -47,6 +47,8 @@ ApplicationWindow {
         onImportMask: toothMaskFile.open()
         onSegmentVolume: replaceDialog.open()
         onSegmentTeeth: toothSegDialog.open()
+        onSegmentTeethAndPulp: teethAndPulpDialog.open()
+        onSegmentPulp: pulpDialog.open()
     }
 
     Shortcut {
@@ -318,16 +320,30 @@ ApplicationWindow {
     NoticeDialog {
         id: importMaskDialog
         title: qsTr("Import ToothSeg mask")
-        message: qsTr("Importing replaces existing tooth labels and their edits. Other labels keep their voxels, including where they overlap the imported teeth.")
+        message: qsTr("Importing replaces tooth labels, root canal layers and their edits. All other labels keep their voxels.")
         acceptText: qsTr("Import mask")
         onAccepted: adapter.ImportToothSegMask(toothMaskFile.selectedFile.toString())
     }
     NoticeDialog {
         id: toothSegDialog
         title: qsTr("Segment individual teeth")
-        message: qsTr("Run ToothSeg on %1? This replaces tooth labels and their edits. Other labels keep their voxels. The first run may install Python dependencies.").arg(bar.deviceName)
+        message: qsTr("Run ToothSeg on %1? This replaces tooth labels, root canal layers and their edits. Other labels keep their voxels. The first run may install Python dependencies.").arg(bar.deviceName)
         acceptText: qsTr("Segment teeth")
         onAccepted: adapter.RunToothSeg(bar.device)
+    }
+    NoticeDialog {
+        id: teethAndPulpDialog
+        title: qsTr("Segment teeth and root canals")
+        message: qsTr("Run ToothSeg on %1, then find the pulp and canals in each detected tooth? This replaces tooth and canal layers and their edits. Other labels are preserved. Teeth without a usable canal prediction keep only their tooth mask.").arg(bar.deviceName)
+        acceptText: qsTr("Segment all teeth")
+        onAccepted: adapter.RunTeethAndPulp(bar.device)
+    }
+    NoticeDialog {
+        id: pulpDialog
+        title: qsTr("Segment root canals")
+        message: qsTr("Run EndoPlanner on %1 for tooth class %2? The pulp chamber and canals share one editable layer. A successful run replaces any previous canal edits for this tooth. Review the result on the CT slices.").arg(bar.deviceName).arg(root.active.toothClass ?? "")
+        acceptText: qsTr("Segment canals")
+        onAccepted: adapter.RunPulpSegmentation(bar.device)
     }
     NoticeDialog {
         id: replaceDialog

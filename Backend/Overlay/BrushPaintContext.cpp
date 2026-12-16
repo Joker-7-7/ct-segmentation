@@ -59,7 +59,7 @@ void BrushPaintContext::PaintSpan2D(
     const unsigned short DRAW_VALUE = segmentationManager_->metadata.activeLabel;
     const unsigned short ERASE_VALUE = 0;
 
-    auto rle = segmentationManager_->storage.mask;
+    auto rle = segmentationManager_->ActiveStorage().mask;
     if (rle == nullptr)
     {
         return;
@@ -135,17 +135,12 @@ void BrushPaintContext::PaintSpan2D(
     {
         int realX = slice_;
 
-        auto region = rle->GetLargestPossibleRegion();
-        auto size = region.GetSize();
-        int sizeY = static_cast<int>(size[1]);
-        int sizeZ = static_cast<int>(size[2]);
-
         for (int i = x1_proj; i <= x2_proj; ++i)
         {
             int realY = i;
             int realZ = j_proj;
 
-            if (realY < 0 || realY >= sizeY || realZ < 0 || realZ >= sizeZ)
+            if (!region.IsInside(SegmentationMask::RLE3Type::IndexType{ { realX, realY, realZ } }))
             {
                 continue;
             }
@@ -192,24 +187,16 @@ void BrushPaintContext::PaintSpan3D(
     const unsigned short DRAW_VALUE = segmentationManager_->metadata.activeLabel;
     const unsigned short ERASE_VALUE = 0;
 
-    auto rle = segmentationManager_->storage.mask;
+    auto rle = segmentationManager_->ActiveStorage().mask;
     if (rle == nullptr)
     {
         return;
     }
 
-    auto region = rle->GetLargestPossibleRegion();
-    auto size = region.GetSize();
-    int sizeX = static_cast<int>(size[0]);
-    int sizeY = static_cast<int>(size[1]);
-    int sizeZ = static_cast<int>(size[2]);
-
-    int x1 = std::max(0, x1_proj);
-    int x2 = std::min(
-        (projectionType_ == ManualSegmentationManager::ProjectionType::Sagittal ? sizeY : sizeX) -
-            1,
-        x2_proj
-    );
+    const auto region = rle->GetLargestPossibleRegion();
+    const int axis = projectionType_ == ManualSegmentationManager::ProjectionType::Sagittal ? 1 : 0;
+    const int x1 = std::max(static_cast<int>(region.GetIndex()[axis]), x1_proj);
+    const int x2 = std::min(static_cast<int>(region.GetUpperIndex()[axis]), x2_proj);
     if (x2 < x1)
     {
         return;
@@ -227,7 +214,7 @@ void BrushPaintContext::PaintSpan3D(
             realZ = jy;
         }
 
-        if (realY < 0 || realY >= sizeY || realZ < 0 || realZ >= sizeZ)
+        if (!region.IsInside(SegmentationMask::RLE3Type::IndexType{ { x1, realY, realZ } }))
         {
             return;
         }
@@ -316,18 +303,13 @@ void BrushPaintContext::PaintSpan3D(
         int realX = kz;
         int realZ = jy;
 
-        if (realZ < 0 || realZ >= sizeZ || realX < 0 || realX >= sizeX)
+        if (!region.IsInside(SegmentationMask::RLE3Type::IndexType{ { realX, x1, realZ } }))
         {
             return;
         }
 
         for (int realY = x1; realY <= x2; ++realY)
         {
-            if (realY < 0 || realY >= sizeY)
-            {
-                continue;
-            }
-
             bool isSet = segmentationManager_->IsPixelSet(realX, realY, realZ, DRAW_VALUE);
 
             if (eraseMode == false && isSet)
@@ -475,12 +457,24 @@ void BrushPaintContext::ReloadPaintedPixels()
         return;
     }
     imageData_->DeepCopy(copyImageData_);
-    auto mask = segmentationManager_->storage.mask;
-    const auto region = mask->GetLargestPossibleRegion();
+    BlendMask(*segmentationManager_->storage.mask);
+    for (const auto& [id, layer] : segmentationManager_->pulpLayers)
+    {
+        if (segmentationManager_->ColorFor(id).a != 0)
+        {
+            BlendMask(*layer.mask);
+        }
+    }
+    imageData_->Modified();
+}
+
+void BrushPaintContext::BlendMask(const SegmentationMask::RLE3Type& mask)
+{
+    const auto region = mask.GetLargestPossibleRegion();
     const auto* extent = imageData_->GetExtent();
     const auto start = region.GetIndex();
     const auto size = region.GetSize();
-    auto buffer = mask->GetBuffer();
+    auto buffer = mask.GetBuffer();
     auto blend = [&](int x, int y, int count, unsigned short label) {
         const auto color = segmentationManager_->ColorFor(label);
         if (color.a == 0 || y < extent[2] || y > extent[3])
@@ -545,5 +539,4 @@ void BrushPaintContext::ReloadPaintedPixels()
             }
         }
     }
-    imageData_->Modified();
 }
