@@ -10,6 +10,8 @@ The DICOM viewer and manual labeling work without model files. **Segment whole C
 
 ![Color-coded tooth segmentation on axial, coronal, and sagittal CT slices alongside a 3D model of the teeth](docs/images/tooth-segmentation.png)
 
+![Enlarged 3D view of the upper skull, teeth, and mandibular canals beside three stacked CT slices](docs/images/dental-anatomy-3d.png)
+
 ## Installation
 
 1. Install CMake, a C++17 compiler, and the required libraries: Qt 6 (Core, Quick, Network), VTK, ITK, and Boost 1.85 or newer. The current build targets Windows x64.
