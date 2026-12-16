@@ -46,7 +46,47 @@ file (COPY ${CMAKE_CURRENT_SOURCE_DIR}/Gui/Assets DESTINATION ${CMAKE_CURRENT_BI
 
 add_executable(${PROJECT_NAME} WIN32 ${Sources}  ${QtResources} ${Headers})
 
-set(Boost_INCLUDE_DIR $ENV{BOOST_ROOT})
+set(TOOTHSEG_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../ToothSeg" CACHE PATH "Local ToothSeg source tree")
+set(TOOTHSEG_MODEL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/toothseg-model/nnUNet_results" CACHE PATH "Extracted ToothSeg checkpoints")
+if(EXISTS "${TOOTHSEG_SOURCE_DIR}/toothseg/datasets/toothfairy2/fdi_pair_distrs.json")
+    set(TOOTHSEG_DEPLOY_DIR "$<TARGET_FILE_DIR:${PROJECT_NAME}>/toothseg-source")
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${TOOTHSEG_SOURCE_DIR}/toothseg" "${TOOTHSEG_DEPLOY_DIR}/toothseg"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${TOOTHSEG_SOURCE_DIR}/pyproject.toml"
+            "${TOOTHSEG_SOURCE_DIR}/setup.py"
+            "${TOOTHSEG_SOURCE_DIR}/LICENSE"
+            "${TOOTHSEG_DEPLOY_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${TOOTHSEG_SOURCE_DIR}/README.md"
+            "${TOOTHSEG_DEPLOY_DIR}/readme.md"
+        VERBATIM)
+else()
+    message(WARNING "ToothSeg source not found at ${TOOTHSEG_SOURCE_DIR}; individual-tooth inference will be unavailable")
+endif()
+
+if(CMAKE_CONFIGURATION_TYPES)
+    set(TOOTHSEG_MODEL_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/toothseg-model/nnUNet_results")
+    set(TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/toothseg-source/scripts")
+else()
+    set(TOOTHSEG_MODEL_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/toothseg-model/nnUNet_results")
+    set(TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/toothseg-source/scripts")
+endif()
+add_custom_target(ToothSegModelFiles ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Tools/toothseg_bootstrap.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Tools/toothseg_inference.py"
+        "${TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND}
+        "-DTOOTHSEG_MODEL_SOURCE=${TOOTHSEG_MODEL_DIRECTORY}"
+        "-DTOOTHSEG_MODEL_DESTINATION=${TOOTHSEG_MODEL_DEPLOY_DIRECTORY}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/Tools/copy_toothseg_models.cmake"
+    COMMENT "Copying ToothSeg checkpoints next to Segmentation when available"
+    VERBATIM)
+add_dependencies(${PROJECT_NAME} ToothSegModelFiles)
+
 target_include_directories(${PROJECT_NAME} PUBLIC ${Boost_INCLUDE_DIR})
 
 target_link_libraries(${PROJECT_NAME}
@@ -83,6 +123,14 @@ if(SEGMENTATION_BUILD_TESTS)
     target_link_libraries(SegmentationLabelsTest PRIVATE Qt6::Core Qt6::Gui ${VTK_LIBRARIES} ${ITK_LIBRARIES})
     vtk_module_autoinit(TARGETS SegmentationLabelsTest MODULES ${VTK_LIBRARIES})
     add_test(NAME segmentation-labels COMMAND SegmentationLabelsTest)
+    add_executable(ToothSegImportTest
+        Tests/ToothSegImportTest.cpp
+        UI/Adapters/DentalInferenceJob.cpp UI/Adapters/DentalInferenceJob.hpp
+        Backend/Segmentation/MergeToothSeg.cpp
+        Backend/Segmentation/LabelMetaData.cpp)
+    target_link_libraries(ToothSegImportTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${VTK_LIBRARIES})
+    target_include_directories(ToothSegImportTest PRIVATE ${Boost_INCLUDE_DIR})
+    add_test(NAME toothseg-import COMMAND ToothSegImportTest)
 endif()
 
 set(ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-win-x64-1.20.1" CACHE PATH "Extracted ONNX Runtime C++ distribution (GPU package required for CUDA)")

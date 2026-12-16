@@ -163,6 +163,19 @@ int main(int argc, char** argv)
             manager.scene.labelActors.at(green) == actor && manager.scene.labelActors.count(red),
             "unchanged label surface was rebuilt"
         );
+        manager.metadata.labels[0].isTooth = true;
+        manager.ClearToothSurfaces();
+        check(
+            manager.scene.labelActors.count(red) == 0 &&
+                manager.scene.renderedLabels.count(red) == 0 &&
+                manager.scene.labelActors.at(green) == actor,
+            "clearing teeth affected a preserved surface or retained the old tooth"
+        );
+        manager.RenderMask();
+        check(
+            manager.scene.labelActors.count(red) && manager.scene.labelActors.at(green) == actor,
+            "reused tooth ID was not rebuilt independently"
+        );
         manager.PaintSegment(4, 2, 5, 5, 0);
         manager.RenderMask();
         check(

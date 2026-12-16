@@ -1,7 +1,9 @@
 #include "SegmentationAdapter.hpp"
+#include "Backend/Segmentation/MergeToothSeg.hpp"
 #include <QMetaObject>
 #include <algorithm>
 #include <exception>
+#include <stdexcept>
 #include <QUrl>
 #include <itkImageDuplicator.h>
 
@@ -32,27 +34,56 @@ SegmentationAdapter::SegmentationAdapter() :
                 FinishDental("The CT view has been closed.");
                 return;
             }
-            auto metadata = DentalInferenceJob::labels();
+            auto metadata = dentalJob_->resultLabels();
+            const bool mergeTeeth = dentalJob_->isToothSeg();
+            const auto source = dentalSource_;
             dentalRunning_ =
                 false; // Inference is finished; the following commit is not cancellable.
             dentalStatus_ = "Applying segmentation...";
             emit dentalChanged();
-            Queue([this, mask, metadata, source = dentalSource_]() mutable {
-                if (mainScene_ == nullptr || mainScene_->sceneData == nullptr ||
-                    mainScene_->sceneData->vtk2itk != source)
+            Queue([this, mask, metadata = std::move(metadata), mergeTeeth, source]() mutable {
+                std::vector<LabelMetaData> guiMetadata;
+                try
+                {
+                    if (mainScene_ == nullptr || mainScene_->sceneData == nullptr ||
+                        mainScene_->sceneData->vtk2itk != source)
+                    {
+                        throw std::runtime_error(
+                            "The CT changed before the result could be applied."
+                        );
+                    }
+                    if (mergeTeeth)
+                    {
+                        if (manager_->storage.mask == nullptr)
+                        {
+                            throw std::runtime_error("The current segmentation is unavailable.");
+                        }
+                        MergeToothSeg(
+                            *manager_->storage.mask, manager_->metadata.labels, *mask, metadata
+                        );
+                    }
+                    guiMetadata = metadata;
+                }
+                catch (const std::exception& e)
                 {
                     QMetaObject::invokeMethod(
                         this,
-                        [this] {
-                            FinishDental("The CT changed before the result could be applied.");
+                        [this, message = QString::fromUtf8(e.what())] {
+                            FinishDental(message);
                         },
                         Qt::QueuedConnection
                     );
                     return;
                 }
-                auto guiMetadata = metadata;
                 // The previous labels survive every failure before this commit.
-                manager_->ClearSurfaces();
+                if (mergeTeeth)
+                {
+                    manager_->ClearToothSurfaces();
+                }
+                else
+                {
+                    manager_->ClearSurfaces();
+                }
                 manager_->storage.mask = mask;
                 manager_->metadata.labels = std::move(metadata);
                 manager_->metadata.activeLabel = manager_->metadata.labels.front().label;
@@ -492,6 +523,128 @@ void SegmentationAdapter::RunDentalSegmentation(QString device)
                 }
                 dentalSource_ = source;
                 dentalJob_->start(snapshot, {}, device);
+            },
+            Qt::QueuedConnection
+        );
+    });
+}
+
+void SegmentationAdapter::RunToothSeg(QString device)
+{
+    if (ready_ == false || busy_ || mainScene_ == nullptr)
+    {
+        return;
+    }
+    setTool(0);
+    busy_ = true;
+    dentalRunning_ = true;
+    dentalCancelRequested_ = false;
+    dentalStatus_ = "Copying CT...";
+    emit busyChanged();
+    emit dentalChanged();
+    Queue([this, device] {
+        DentalInferenceJob::Image::Pointer snapshot;
+        SegmentationMask::VTK2ITKFilterType::Pointer source;
+        QString error;
+        try
+        {
+            if (mainScene_ == nullptr || mainScene_->sceneData == nullptr ||
+                mainScene_->sceneData->vtk2itk == nullptr)
+            {
+                throw std::runtime_error("No CT volume is available.");
+            }
+            source = mainScene_->sceneData->vtk2itk;
+            auto copy = itk::ImageDuplicator<DentalInferenceJob::Image>::New();
+            copy->SetInputImage(source->GetOutput());
+            copy->Update();
+            snapshot = copy->GetOutput();
+            snapshot->DisconnectPipeline();
+        }
+        catch (const std::exception& e)
+        {
+            error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, snapshot, source, error, device] {
+                if (error.isEmpty() == false)
+                {
+                    FinishDental(error);
+                    return;
+                }
+                if (dentalCancelRequested_)
+                {
+                    dentalStatus_ = "Cancelled";
+                    FinishDental();
+                    return;
+                }
+                dentalSource_ = source;
+                dentalJob_->startToothSeg(snapshot, device);
+            },
+            Qt::QueuedConnection
+        );
+    });
+}
+
+void SegmentationAdapter::ImportToothSegMask(QString url)
+{
+    if (ready_ == false || busy_ || mainScene_ == nullptr)
+    {
+        return;
+    }
+    const QString path = QUrl(url).toLocalFile();
+    if (path.isEmpty())
+    {
+        emit errorOccurred("Select a local ToothSeg NIfTI mask.");
+        return;
+    }
+    setTool(0);
+    busy_ = true;
+    dentalRunning_ = true;
+    dentalCancelRequested_ = false;
+    dentalStatus_ = "Copying CT geometry...";
+    emit busyChanged();
+    emit dentalChanged();
+    Queue([this, path] {
+        DentalInferenceJob::Image::Pointer snapshot;
+        SegmentationMask::VTK2ITKFilterType::Pointer source;
+        QString error;
+        try
+        {
+            if (mainScene_ == nullptr || mainScene_->sceneData == nullptr ||
+                mainScene_->sceneData->vtk2itk == nullptr)
+            {
+                throw std::runtime_error("No CT volume is available.");
+            }
+            source = mainScene_->sceneData->vtk2itk;
+            auto copy = itk::ImageDuplicator<DentalInferenceJob::Image>::New();
+            copy->SetInputImage(source->GetOutput());
+            copy->Update();
+            snapshot = copy->GetOutput();
+            snapshot->DisconnectPipeline();
+        }
+        catch (const std::exception& e)
+        {
+            error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, snapshot, source, error, path] {
+                if (error.isEmpty() == false)
+                {
+                    FinishDental(error);
+                    return;
+                }
+                if (dentalCancelRequested_)
+                {
+                    dentalStatus_ = "Cancelled";
+                    FinishDental();
+                    return;
+                }
+                dentalSource_ = source;
+                dentalStatus_ = "Importing ToothSeg mask...";
+                emit dentalChanged();
+                dentalJob_->importToothSegMask(snapshot, path);
             },
             Qt::QueuedConnection
         );

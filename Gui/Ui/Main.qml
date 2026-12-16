@@ -76,6 +76,16 @@ ApplicationWindow {
                 onClicked: replaceDialog.open()
             }
             App.GrayButton {
+                text: qsTr("Import ToothSeg mask")
+                enabled: adapter.ready && !adapter.busy
+                onClicked: toothMaskFile.open()
+            }
+            App.GrayButton {
+                text: qsTr("Segment individual teeth")
+                enabled: adapter.ready && !adapter.busy
+                onClicked: toothSegDialog.open()
+            }
+            App.GrayButton {
                 text: qsTr("Cancel")
                 visible: adapter.dentalRunning
                 onClicked: adapter.CancelDentalSegmentation()
@@ -221,6 +231,25 @@ ApplicationWindow {
         id: file
         nameFilters: [qsTr("DICOM files (*.dcm)"), qsTr("All files (*)")]
         onAccepted: adapter.OpenDicom(selectedFile.toString(), false)
+    }
+    FileDialog {
+        id: toothMaskFile
+        nameFilters: [qsTr("NIfTI masks (*.nii.gz *.nii)")]
+        onAccepted: importMaskDialog.open()
+    }
+    MessageDialog {
+        id: importMaskDialog
+        title: qsTr("Import ToothSeg mask")
+        text: qsTr("Import individual teeth? This replaces the existing tooth labels and their edits. Other labels keep their voxels, including where they overlap the imported teeth.")
+        buttons: MessageDialog.Ok | MessageDialog.Cancel
+        onAccepted: adapter.ImportToothSegMask(toothMaskFile.selectedFile.toString())
+    }
+    MessageDialog {
+        id: toothSegDialog
+        title: qsTr("ToothSeg")
+        text: qsTr("Segment individual teeth? This replaces the existing tooth labels and their edits. Other labels keep their voxels, including where they overlap the new teeth. The first run may install Python dependencies.")
+        buttons: MessageDialog.Ok | MessageDialog.Cancel
+        onAccepted: adapter.RunToothSeg(gpuDevice.checked ? "cuda" : "cpu")
     }
     MessageDialog {
         id: replaceDialog

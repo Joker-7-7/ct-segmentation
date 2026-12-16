@@ -38,6 +38,18 @@ void ManualSegmentationManager::ClearSurfaces()
     storage.dirtyLabels.clear();
 }
 
+void ManualSegmentationManager::ClearToothSurfaces()
+{
+    for (const auto& item : metadata.labels)
+    {
+        if (item.isTooth)
+        {
+            scene.RemoveLabel(item.label);
+            storage.dirtyLabels.erase(item.label);
+        }
+    }
+}
+
 void ManualSegmentationManager::RenderMask()
 {
     scene.RenderMask(storage, metadata);

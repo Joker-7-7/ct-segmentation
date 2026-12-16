@@ -45,6 +45,8 @@ namespace UI::Adapters
         bool dentalRunning() const;
         QString dentalStatus() const;
         Q_INVOKABLE void RunDentalSegmentation(QString device);
+        Q_INVOKABLE void RunToothSeg(QString device);
+        Q_INVOKABLE void ImportToothSegMask(QString url);
         Q_INVOKABLE void CancelDentalSegmentation();
         void setAxialSlice(Dicom::Viewer::Slicer::AbstractSliceItem* item);
         void setCoronalSlice(Dicom::Viewer::Slicer::AbstractSliceItem* item);

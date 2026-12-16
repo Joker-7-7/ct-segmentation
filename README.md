@@ -60,6 +60,22 @@ The optional `DentalInference.exe` runs DentalSegmentator on CPU or NVIDIA CUDA.
 
 The model and runtime binaries are local assets and are not committed to GitHub. Only the DentalSegmentator `Dataset111_453CT` model is supported; arbitrary nnU-Net models are not. Automatically generated labels can be edited manually.
 
+### Segmenting individual teeth with ToothSeg
+
+Keep the [ToothSeg source tree](https://github.com/MIC-DKFZ/ToothSeg) in `D:/projects/ToothSeg`, next to this repository, when building the application. CMake copies the required source files beside the executable. The user does not need to enter model paths or run scripts. Python 3.9 or newer must be installed; on Windows the application prefers `python` from `PATH`, then the `py -3` launcher.
+
+Download the published [ToothSeg.zip](https://zenodo.org/records/14893540) separately and extract its `ToothSeg/Dataset121_ToothFairy2_Teeth` and `ToothSeg/Dataset123_ToothFairy2fixed_teeth_spacing02_brd3px` directories into `LocalAssets/toothseg-model/nnUNet_results/`. CMake checks both `fold_5/checkpoint_final.pth` files at build time. Its `ToothSegModelFiles` target copies changed files beside the executable on every build, as with the whole-CT model. `TOOTHSEG_MODEL_DIRECTORY` can override the source directory. `LocalAssets/` is ignored by Git.
+
+To keep the jaws and mandibular canal, run **Segment whole CT** first, then **Segment individual teeth** on the same scan. You can also run ToothSeg directly on an open CT. In **Labels**, use **Select** to edit a tooth or **Visible** to hide it. The 32 tooth classes can include empty labels for missing teeth. Their indices are model classes, not FDI numbers.
+
+ToothSeg replaces the grouped or individual tooth labels, including edits made with those labels. It can add teeth on background voxels. All other labels, including manually added ones, keep their names, colors, visibility and voxels even where a predicted tooth overlaps them. The current mask stays intact on cancellation, failure, insufficient free colors or a result with no usable tooth voxels. Running **Segment whole CT** again replaces the entire segmentation.
+
+The application checks checkpoints beside the executable and, for a local development build, in the repository's `LocalAssets` directory. It reports a missing file instead of downloading weights. On the first run, it creates a Python environment under the application's local user data directory and installs ToothSeg dependencies. Subsequent runs reuse the environment. Internet access may be needed for those dependencies. When CUDA is selected but unavailable to PyTorch, ToothSeg reports the fallback and runs on CPU. A CUDA-enabled PyTorch installation is needed for GPU inference. Enough RAM or GPU memory is required for inference. **Cancel** stops the process and its child processes on Windows.
+
+For an existing ToothSeg result, choose **Import ToothSeg mask** and select its NIfTI file. The import checks dimensions, spacing, origin, direction, and class values (0–32) against the open CT and applies the same merge rules.
+
+The progress display reports completed tiles separately for **1/2 Boundaries** and **2/2 Tooth classes**. Both networks run in a single Python worker. It accumulates the tiles in RAM, then samples class probabilities only at detected tooth voxels. This avoids exporting 33 full-resolution probability volumes. The worker reduces tile size and adds overlap on memory-constrained devices. The changed context can affect predictions near tile boundaries. The temporary input is an uncompressed float32 NIfTI file, so allow four bytes per voxel on the temporary drive.
+
 Keep the source assets outside the temporary `out/` directory:
 
 ```text
@@ -69,7 +85,9 @@ LocalAssets/
 │   ├── exported/                     # Model files used at runtime
 │   ├── onnxruntime-win-x64-1.20.1/   # CPU runtime
 │   └── onnxruntime-win-x64-gpu-1.20.1/  # Optional GPU runtime
-└── dental-cuda-runtime/              # CUDA and cuDNN files for GPU inference
+├── dental-cuda-runtime/              # CUDA and cuDNN files for GPU inference
+└── toothseg-model/
+    └── nnUNet_results/               # Dataset121 and Dataset123 checkpoints
 ```
 
 CMake uses the CPU runtime by default. To enable CUDA, set `ONNXRUNTIME_ROOT` to the GPU runtime directory when configuring; `DENTAL_CUDA_RUNTIME_ROOT` defaults to `LocalAssets/dental-cuda-runtime`. `DENTAL_MODEL_DIRECTORY` can override the exported model directory. Each build copies the model to `dental-model/` beside `Segmentation.exe` and the required runtime DLLs beside the executables, including when the executables themselves do not need rebuilding.
@@ -94,6 +112,13 @@ To build the tests, add `-DSEGMENTATION_BUILD_TESTS=ON` when configuring CMake, 
 ```powershell
 cmake --build out/build/x64-Release
 ctest --test-dir out/build/x64-Release --output-on-failure
+```
+
+With the ToothSeg environment already installed, run the numerical tests and optionally check the complete C++ job with a local CT. The first command uses synthetic data. The second runs inference, checks tile progress from both networks and validates the returned mask.
+
+```powershell
+& "$env:LOCALAPPDATA/Segmentation/ToothSeg/python/Scripts/python.exe" Tests/ToothSegInferenceTest.py
+& out/build/x64-Release/ToothSegImportTest.exe --infer path/to/ct.nii.gz cuda
 ```
 
 ## License

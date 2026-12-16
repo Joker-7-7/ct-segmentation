@@ -45,6 +45,7 @@ public:
     void RenderMask();
     void RemoveLabel(unsigned short label);
     void ClearSurfaces();
+    void ClearToothSurfaces();
     void UpdateLabelAppearance();
     PixelData ColorFor(unsigned short label) const;
     bool CanPaint() const;

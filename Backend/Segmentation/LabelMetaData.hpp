@@ -13,6 +13,8 @@ struct LabelMetaData
     QString name;
     QColor color;
     bool isVisible = true;
+    // Both dental models mark teeth explicitly. Names and palette IDs can be reused by hand.
+    bool isTooth = false;
     static const std::vector<QColor>& Palette();
     static LabelType EncodeColor(const QColor& color);
 };
