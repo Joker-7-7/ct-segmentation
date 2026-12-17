@@ -24,15 +24,7 @@ The DICOM viewer and manual labeling work without model files. **Segment whole C
 
 CMake must be able to find the installed libraries. If necessary, provide their locations through `CMAKE_PREFIX_PATH` or package-specific CMake variables. At runtime, the required DLLs must be available on `PATH` or deployed alongside the application.
 
-## CI/CD
-
-[Windows CI/CD](.github/workflows/windows.yml) runs on pull requests, pushes to `main`, version tags and manual runs from the Actions tab. It builds Release for Windows x64 with MSVC and Ninja, runs CTest, the synthetic ToothSeg tests and the native resampling checks. No scans, weights or GPU are required.
-
-The first run builds VTK with Qt and vtk-dicom and ITK with VtkGlue. Later runs reuse the installed SDKs. To change dependency versions or modules, update [windows-deps.ps1](Tools/ci/windows-deps.ps1) or `QT_VERSION` in the workflow. Both are part of the cache key.
-
-Each successful build uploads a `windows-x64` artifact containing a ZIP and its SHA-256 checksum. Extract the application ZIP before running `Segmentation.exe`. If needed, install the included Visual C++ redistributable. The package includes the CPU inference executable, ONNX Runtime and ToothSeg source. For automatic segmentation, place the exported dental files in `dental-model/` and the ToothSeg datasets in `toothseg-model/nnUNet_results/` beside the executable, following the setup below.
-
-To publish a release, push a new tag matching `vMAJOR.MINOR.PATCH` on the intended commit, for example `v0.1.0`. After the checks pass, the release job verifies the checksum and publishes the same ZIP and checksum to GitHub Releases. Only that job requests `contents: write` on the built-in `GITHUB_TOKEN`. Manual runs only produce artifacts.
+Automated Windows builds and releases are paused. Run the [tests](#tests) locally. The [workflow](Tools/ci/windows.yml) is stored with the packaging scripts for future use.
 
 ## Usage
 
