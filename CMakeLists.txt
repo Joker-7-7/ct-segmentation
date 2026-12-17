@@ -149,15 +149,27 @@ if(SEGMENTATION_BUILD_TESTS)
     add_test(NAME toothseg-import COMMAND ToothSegImportTest)
 endif()
 
-set(ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-win-x64-1.20.1" CACHE PATH "Extracted ONNX Runtime C++ distribution (GPU package required for CUDA)")
+set(DENTAL_ORT_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-win-x64-1.20.1")
+set(DENTAL_ORT_GPU "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-win-x64-gpu-1.20.1")
+if(WIN32 AND EXISTS "${DENTAL_ORT_GPU}/lib/onnxruntime_providers_cuda.dll"
+         AND EXISTS "${DENTAL_ORT_GPU}/lib/onnxruntime_providers_shared.dll")
+    set(DENTAL_ORT_DEFAULT "${DENTAL_ORT_GPU}")
+endif()
+set(ONNXRUNTIME_ROOT "${DENTAL_ORT_DEFAULT}" CACHE PATH "Extracted ONNX Runtime C++ distribution (GPU package required for CUDA)")
 set(DENTAL_INFERENCE_DEFAULT OFF)
 if(EXISTS "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h")
     set(DENTAL_INFERENCE_DEFAULT ON)
 endif()
 option(SEGMENTATION_BUILD_DENTAL_INFERENCE "Build native DentalSegmentator inference" ${DENTAL_INFERENCE_DEFAULT})
 if(SEGMENTATION_BUILD_DENTAL_INFERENCE)
-    find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h PATHS "${ONNXRUNTIME_ROOT}/include" REQUIRED)
-    find_library(ONNXRUNTIME_LIBRARY onnxruntime PATHS "${ONNXRUNTIME_ROOT}/lib" REQUIRED)
+    # Keep headers and import library in sync with the DLLs when switching CPU/GPU packages.
+    if(WIN32 AND NOT "${ONNXRUNTIME_ROOT}" STREQUAL "${DENTAL_PREVIOUS_ORT_ROOT}")
+        unset(ONNXRUNTIME_INCLUDE_DIR CACHE)
+        unset(ONNXRUNTIME_LIBRARY CACHE)
+        set(DENTAL_PREVIOUS_ORT_ROOT "${ONNXRUNTIME_ROOT}" CACHE INTERNAL "Last ONNX Runtime package")
+    endif()
+    find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h HINTS "${ONNXRUNTIME_ROOT}/include" REQUIRED)
+    find_library(ONNXRUNTIME_LIBRARY onnxruntime HINTS "${ONNXRUNTIME_ROOT}/lib" REQUIRED)
     add_executable(DentalInference Inference/Main.cpp Inference/Volume.cpp)
     add_dependencies(${PROJECT_NAME} DentalInference)
     set(DENTAL_MODEL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/exported" CACHE PATH "Exported dental ONNX model directory")
@@ -167,15 +179,16 @@ if(SEGMENTATION_BUILD_DENTAL_INFERENCE)
     endif()
     if(EXISTS "${DENTAL_MODEL_SOURCE_DIRECTORY}/dental.onnx")
         add_custom_target(DentalModelFiles ALL
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${PROJECT_NAME}>/dental-model"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:DentalInference>/dental-model"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/dental.onnx"
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/plans.json"
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/dataset.json"
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/gaussian.bin"
-                "$<TARGET_FILE_DIR:${PROJECT_NAME}>/dental-model"
+                "$<TARGET_FILE_DIR:DentalInference>/dental-model"
             COMMENT "Copying dental model next to Segmentation"
             VERBATIM)
+        add_dependencies(${PROJECT_NAME} DentalModelFiles)
     else()
         message(WARNING "Dental model not found at ${DENTAL_MODEL_SOURCE_DIRECTORY}; segmentation will require the model in the application directory")
     endif()
@@ -185,11 +198,13 @@ if(SEGMENTATION_BUILD_DENTAL_INFERENCE)
         add_custom_target(DentalOnnxRuntime ALL
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:DentalInference>"
             VERBATIM)
+        add_dependencies(${PROJECT_NAME} DentalOnnxRuntime)
         if(EXISTS "${ONNXRUNTIME_ROOT}/lib/onnxruntime_providers_cuda.dll")
             add_custom_target(DentalCudaProvider ALL
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ONNXRUNTIME_ROOT}/lib/onnxruntime_providers_shared.dll" "$<TARGET_FILE_DIR:DentalInference>"
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ONNXRUNTIME_ROOT}/lib/onnxruntime_providers_cuda.dll" "$<TARGET_FILE_DIR:DentalInference>"
                 VERBATIM)
+            add_dependencies(${PROJECT_NAME} DentalCudaProvider)
             set(DENTAL_CUDA_RUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-cuda-runtime" CACHE PATH "CUDA and cuDNN runtime DLLs for the dental inference worker")
             set(DENTAL_CUDA_DLLS
                 "${DENTAL_CUDA_RUNTIME_ROOT}/nvidia/cuda_runtime/bin/cudart64_12.dll"

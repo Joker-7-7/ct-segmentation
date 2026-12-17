@@ -113,7 +113,9 @@ LocalAssets/
     └── nnUNet_results/               # Dataset121 and Dataset123 checkpoints
 ```
 
-CMake uses the CPU runtime by default. To enable CUDA, set `ONNXRUNTIME_ROOT` to the GPU runtime directory when configuring; `DENTAL_CUDA_RUNTIME_ROOT` defaults to `LocalAssets/dental-cuda-runtime`. `DENTAL_MODEL_DIRECTORY` can override the exported model directory. Each build copies the model to `dental-model/` beside `Segmentation.exe` and the required runtime DLLs beside the executables, including when the executables themselves do not need rebuilding.
+On a new Windows build, CMake prefers the local GPU package if both the CUDA and shared provider DLLs are present. Otherwise it defaults to the CPU package. To switch packages in an existing build, set `ONNXRUNTIME_ROOT` to the desired directory or clear that cache entry to repeat detection. The GPU package also supports CPU inference. CUDA and cuDNN DLLs are read from `DENTAL_CUDA_RUNTIME_ROOT`, which defaults to `LocalAssets/dental-cuda-runtime`.
+
+Building the `Segmentation` target copies the runtime DLLs beside the executables and the exported model into the adjacent `dental-model/` directory, even when the executables are up to date. Set `DENTAL_MODEL_DIRECTORY` to override the source directory for the exported model.
 
 ## Project structure
 
