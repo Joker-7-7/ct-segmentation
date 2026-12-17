@@ -8,6 +8,8 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkPolyDataConnectivityFilter.h>
 #include <vtkProperty.h>
+#include <vtkShaderProperty.h>
+#include <vtkUniforms.h>
 #include <iostream>
 #include <stdexcept>
 
@@ -17,6 +19,14 @@ void check(bool value, const char* message)
     {
         throw std::runtime_error(message);
     }
+}
+
+bool HasHighlight(vtkActor* actor)
+{
+    int selected = 0;
+    auto* uniforms = actor->GetShaderProperty()->GetFragmentCustomUniforms();
+    check(uniforms->GetUniformi("labelSelected", selected), "Missing label selection uniform");
+    return selected != 0;
 }
 
 void CheckToothSurface()
@@ -147,6 +157,17 @@ void CheckPulpLayer(ManualSegmentationManager& manager)
         manager.scene.labelActors.count(pulp) && parent->GetProperty()->GetOpacity() < 1,
         "Pulp surface is absent or occluded"
     );
+    const auto canals = manager.scene.labelActors.at(pulp);
+    check(HasHighlight(canals) && !HasHighlight(parent), "Wrong active pulp surface");
+    manager.metadata.activeLabel = tooth;
+    manager.UpdateLabelAppearance();
+    check(
+        HasHighlight(parent) && !HasHighlight(canals) && parent->GetProperty()->GetOpacity() < 1,
+        "Selecting the tooth hid the canals or left them highlighted"
+    );
+    manager.metadata.activeLabel = 0;
+    manager.UpdateLabelAppearance();
+    check(!HasHighlight(parent) && !HasHighlight(canals), "Stale highlight after deselection");
     manager.metadata.labels[1].isVisible = false;
     manager.UpdateLabelAppearance();
     check(parent->GetProperty()->GetOpacity() == 1, "Tooth did not regain opacity");
@@ -308,6 +329,15 @@ int main(int argc, char** argv)
             manager.scene.labelActors.at(green) == actor && manager.scene.labelActors.count(red),
             "unchanged label surface was rebuilt"
         );
+        const auto active = manager.scene.labelActors.at(red);
+        check(!active->GetVisibility() && !HasHighlight(active), "Hidden label highlighted");
+        manager.metadata.labels[0].isVisible = true;
+        manager.UpdateLabelAppearance();
+        check(
+            active->GetVisibility() && HasHighlight(active) && !HasHighlight(actor) &&
+                manager.scene.labelActors.at(red) == active && manager.storage.dirtyLabels.empty(),
+            "Showing the active label did not restore its highlight in place"
+        );
         manager.metadata.labels[0].isTooth = true;
         manager.ClearToothSurfaces();
         check(
@@ -318,8 +348,9 @@ int main(int argc, char** argv)
         );
         manager.RenderMask();
         check(
-            manager.scene.labelActors.count(red) && manager.scene.labelActors.at(green) == actor,
-            "reused tooth ID was not rebuilt independently"
+            manager.scene.labelActors.at(green) == actor &&
+                HasHighlight(manager.scene.labelActors.at(red)),
+            "Rebuilt tooth lost its highlight or changed another surface"
         );
         manager.PaintSegment(4, 2, 5, 5, 0);
         manager.RenderMask();

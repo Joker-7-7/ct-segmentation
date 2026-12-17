@@ -2,6 +2,23 @@
 #include "LabelMeshBuilder.hpp"
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
+#include <vtkShaderProperty.h>
+#include <vtkUniforms.h>
+
+namespace
+{
+    // Keep the tooth translucent over visible canals, with an opaque selection rim.
+    constexpr auto labelLighting = R"glsl(//VTK::Light::Impl
+        if (labelSelected != 0)
+        {
+            vec3 viewDir = cameraParallel != 0 ? vec3(0.0, 0.0, 1.0) : normalize(-vertexVC.xyz);
+            float facing = abs(dot(normalVCVSOutput, viewDir));
+            float rim = 1.0 - smoothstep(0.35, 0.70, facing);
+            vec3 lit = mix(gl_FragData[0].rgb, vec3(1.0), 0.16);
+            gl_FragData[0] = mix(vec4(lit, gl_FragData[0].a), vec4(1.0, 0.96, 0.05, 1.0), rim);
+        }
+    )glsl";
+}
 
 void LabelRegistry::RenderMask(
     SegmentationMask& storage,
@@ -67,6 +84,9 @@ void LabelRegistry::RenderMask(
         auto actor = vtkSmartPointer<vtkActor>::New();
         actor->SetMapper(mapper);
         actor->GetProperty()->SetInterpolationToPhong();
+        actor->GetShaderProperty()->AddFragmentShaderReplacement(
+            "//VTK::Light::Impl", true, labelLighting, false
+        );
         rebuilt.emplace(entry.first, actor);
     }
     for (const auto label : requested)
@@ -141,6 +161,8 @@ void LabelRegistry::UpdateLabelAppearance(const LabelMetadataStore& metadata)
         const auto color = metadata.ColorFor(entry.first);
         entry.second->SetVisibility(color.a != 0);
         entry.second->GetProperty()->SetColor(color.r / 255.0, color.g / 255.0, color.b / 255.0);
+        auto* uniforms = entry.second->GetShaderProperty()->GetFragmentCustomUniforms();
+        uniforms->SetUniformi("labelSelected", color.a != 0 && entry.first == metadata.activeLabel);
     }
 }
 

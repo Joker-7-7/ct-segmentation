@@ -201,6 +201,7 @@ SegmentationAdapter::SegmentationAdapter() :
         const auto label = labels_.activeLabel();
         Queue([this, label] {
             manager_->metadata.activeLabel = static_cast<unsigned short>(label);
+            manager_->UpdateLabelAppearance();
         });
         if (label == 0)
         {
