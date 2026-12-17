@@ -46,7 +46,7 @@ file (COPY ${CMAKE_CURRENT_SOURCE_DIR}/Gui/Assets DESTINATION ${CMAKE_CURRENT_BI
 
 add_executable(${PROJECT_NAME} WIN32 ${Sources}  ${QtResources} ${Headers})
 
-set(TOOTHSEG_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../ToothSeg" CACHE PATH "Local ToothSeg source tree")
+set(TOOTHSEG_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/toothseg-source" CACHE PATH "Local ToothSeg source tree")
 set(TOOTHSEG_MODEL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/toothseg-model/nnUNet_results" CACHE PATH "Extracted ToothSeg checkpoints")
 if(EXISTS "${TOOTHSEG_SOURCE_DIR}/toothseg/datasets/toothfairy2/fdi_pair_distrs.json")
     set(TOOTHSEG_DEPLOY_DIR "$<TARGET_FILE_DIR:${PROJECT_NAME}>/toothseg-source")

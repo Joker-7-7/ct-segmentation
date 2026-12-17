@@ -74,7 +74,7 @@ The model and runtime binaries are local assets and are not committed to GitHub.
 
 ### Segmenting individual teeth with ToothSeg
 
-Keep the [ToothSeg source tree](https://github.com/MIC-DKFZ/ToothSeg) in `D:/projects/ToothSeg`, next to this repository, when building the application. CMake copies the required source files beside the executable. The user does not need to enter model paths or run scripts. Python 3.9 or newer must be installed; on Windows the application prefers `python` from `PATH`, then the `py -3` launcher.
+Place the [ToothSeg source tree](https://github.com/MIC-DKFZ/ToothSeg) in `LocalAssets/toothseg-source/` before configuring CMake. The directory should contain `pyproject.toml`, `setup.py`, `LICENSE`, `README.md` and the `toothseg/` package. CMake copies these files beside the executable. To keep an existing checkout next to this repository, configure with `-DTOOTHSEG_SOURCE_DIR=../ToothSeg`. Python 3.9 or newer must be installed. On Windows the application prefers `python` from `PATH`, then the `py -3` launcher.
 
 Download the published [ToothSeg.zip](https://zenodo.org/records/14893540) separately and extract its `ToothSeg/Dataset121_ToothFairy2_Teeth` and `ToothSeg/Dataset123_ToothFairy2fixed_teeth_spacing02_brd3px` directories into `LocalAssets/toothseg-model/nnUNet_results/`. CMake checks both `fold_5/checkpoint_final.pth` files at build time. Its `ToothSegModelFiles` target copies changed files beside the executable on every build, as with the whole-CT model. `TOOTHSEG_MODEL_DIRECTORY` can override the source directory. `LocalAssets/` is ignored by Git.
 
@@ -116,6 +116,7 @@ LocalAssets/
 ├── dental-cuda-runtime/              # CUDA and cuDNN files for GPU inference
 ├── endoplanner/
 │   └── STU-NET-S-HM-CLS-V2_2026.pth
+├── toothseg-source/                  # ToothSeg Python package and setup files
 └── toothseg-model/
     └── nnUNet_results/               # Dataset121 and Dataset123 checkpoints
 ```
