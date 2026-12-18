@@ -54,6 +54,46 @@ class ToothSegInferenceTest(unittest.TestCase):
         actual = self.assign_with_collision(labels, scores)
         np.testing.assert_array_equal(actual.ravel(), [*range(1, 17), 0])
 
+    def test_boundary_labels_and_bounds_preserve_crop_offsets_and_ties(self):
+        volume = np.zeros((23, 22, 25), dtype=np.float32)
+        bbox = np.array([[1, 20], [0, 22], [2, 25]])
+        logits = torch.zeros(3, 19, 22, 23, dtype=torch.float16)
+        logits[1:, 1:, 2:18, :19] = 2  # Tied classes on both sides of the 16-slice split.
+        logits[2, -1, 0, -1] = 3
+        expected = np.zeros_like(volume, dtype=np.uint8)
+        expected[1:20, :, 2:25] = logits.argmax(0).numpy()
+        box = tuple(slice(a.min(), a.max() + 1) for a in np.nonzero(expected))
+        components = (expected[box] != 0).astype(np.uint8)
+        with patch.object(inference, "predict", return_value=(logits, bbox)), \
+                patch.object(inference, "convert_semantic_to_instanceseg",
+                             return_value=components) as convert, \
+                patch.object(inference, "postprocess_instance_segmentation", side_effect=lambda x: x):
+            labels = inference.find_instances(volume, (0.2,) * 3, None, torch.device("cpu"))
+        np.testing.assert_array_equal(convert.call_args.args[0], expected[box])
+        np.testing.assert_array_equal(labels, expected != 0)
+
+    def test_empty_boundaries_report_no_teeth(self):
+        volume = np.zeros((4, 5, 6), dtype=np.float32)
+        bbox = np.array([[0, 4], [0, 5], [0, 6]])
+        logits = torch.zeros(3, *volume.shape, dtype=torch.float16)
+        with patch.object(inference, "predict", return_value=(logits, bbox)), \
+                self.assertRaisesRegex(RuntimeError, "no tooth boundaries"):
+            inference.find_instances(volume, (0.2,) * 3, None, torch.device("cpu"))
+
+    def test_split_points_match_channel_batches_exactly(self):
+        torch.manual_seed(11)
+        logits = torch.randn(5, 5, 6, 9, dtype=torch.float16)
+        bbox = np.array([[2, 9], [1, 12], [4, 17]])
+        points = np.argwhere(np.ones((7, 11, 13), dtype=bool))[::47] + bbox[:, 0]
+        points[1] = [9, 3, 5]  # Outside the crop.
+        for count in (0, 1, 7, 8, 19):
+            with self.subTest(count=count):
+                expected = inference.sample_probabilities(logits, bbox, points[:count])
+                with patch.object(inference, "SAMPLE_BATCH_BYTES", 1), \
+                        patch.object(torch, "get_num_threads", return_value=8):
+                    actual = inference.sample_probabilities(logits, bbox, points[:count])
+                np.testing.assert_array_equal(actual, expected)
+
     def test_sparse_scores_match_dense_resampling(self):
         torch.manual_seed(7)
         logits = torch.randn(33, 5, 6, 9, dtype=torch.float16)

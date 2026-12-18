@@ -24,6 +24,8 @@ from toothseg.toothseg.postprocess_predictions.assign_mincost_tooth_labels impor
 
 from toothseg_bootstrap import CHECKPOINTS, progress
 
+SAMPLE_BATCH_BYTES = 64 << 20
+
 
 def tile_limit(device):
     # Leave space for the CT viewer and convolution workspaces. The two published
@@ -143,14 +145,14 @@ def find_instances(volume, spacing, model, device):
     borders = np.zeros(shape, dtype=np.uint8)
     crop = borders[tuple(slice(a, b) for a, b in bbox)]
     for z in range(0, crop.shape[0], 16):
-        crop[z:z + 16] = logits[:, z:z + 16].argmax(0).numpy()
+        # On CPU max returns the same first winning class much faster for three channels.
+        crop[z:z + 16] = logits[:, z:z + 16].max(0).indices.numpy()
     del logits, crop
-    # Connected components need several integer buffers. Exclude only empty margins.
-    foreground = np.nonzero(borders)
-    if not foreground[0].size:
+    # Project onto each axis without allocating three coordinates per foreground voxel.
+    bounds = [np.flatnonzero(borders.any(axis=axes)) for axes in ((1, 2), (0, 2), (0, 1))]
+    if not bounds[0].size:
         raise RuntimeError("ToothSeg found no tooth boundaries")
-    box = tuple(slice(axis.min(), axis.max() + 1) for axis in foreground)
-    del foreground
+    box = tuple(slice(axis[0], axis[-1] + 1) for axis in bounds)
     components = convert_semantic_to_instanceseg(borders[box], resolution, 16, 0)
     del borders
     counts = np.bincount(components.ravel())
@@ -169,23 +171,31 @@ def find_instances(volume, spacing, model, device):
 
 def sample_probabilities(logits, bbox, points):
     """Equivalent to trilinear resize then softmax, evaluated at tooth voxels only."""
+    # grid_sample parallelizes over the batch. When only one float32 channel fits,
+    # split the points instead and share that channel across the batch via expand.
+    bytes_per_channel = 4 * (logits[0].numel() + len(points))
+    batch = min(4, max(1, SAMPLE_BATCH_BYTES // bytes_per_channel))
+    groups = min(8, torch.get_num_threads()) if batch == 1 else 1
+    group_size = (len(points) + groups - 1) // groups
+
     start = bbox[:, 0]
     size = bbox[:, 1] - start
     # nnU-Net arrays use Z,Y,X. grid_sample expects X,Y,Z normalized to [-1, 1].
     relative = points - start
-    grid = (2 * (relative[:, ::-1] + 0.5) / size[::-1] - 1).astype(np.float32)
-    grid = torch.from_numpy(grid)[None, None, None]
+    grid = np.empty((groups * group_size, 3), dtype=np.float32)
+    grid[:len(points)] = 2 * (relative[:, ::-1] + 0.5) / size[::-1] - 1
+    grid[len(points):] = 0
+    grid = torch.from_numpy(grid).view(groups, 1, 1, group_size, 3)
     scores = torch.empty((len(points), logits.shape[0]), dtype=torch.float32)
-    # grid_sample parallelizes over the batch. Keep the temporary float32 data
-    # within 64 MiB or one channel for large scans, sharing the same point grid.
-    bytes_per_channel = 4 * (logits[0].numel() + len(points))
-    batch = min(4, max(1, (64 << 20) // bytes_per_channel))
     for first in range(0, len(logits), batch):
         values = logits[first:first + batch, None]
         end = first + len(values)
-        sampled = F.grid_sample(values.float(), grid.expand(len(values), -1, -1, -1, -1),
+        rows = max(len(values), groups)
+        sampled = F.grid_sample(values.float().expand(rows, -1, -1, -1, -1),
+                                grid.expand(rows, -1, -1, -1, -1),
                                 mode="bilinear", padding_mode="border", align_corners=False)
-        scores[:, first:end] = sampled.flatten(1).T
+        # Restore the original point order and discard padding from the last group.
+        scores[:, first:end] = sampled.view(len(values), -1)[:, :len(points)].T
         del sampled
         if end % 4 == 0 or end == len(logits):
             progress(f"Scoring teeth: {end}/{len(logits)} classes")
