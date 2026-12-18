@@ -1,16 +1,19 @@
 """Numerical checks using the ToothSeg environment, without weights or patient data."""
 
+from functools import partial
 import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import nibabel as nib
 import numpy as np
 import torch
-from nnunetv2.preprocessing.resampling.resample_torch import resample_torch_simple
+from nnunetv2.preprocessing.preprocessors.default_preprocessor import DefaultPreprocessor
+from nnunetv2.preprocessing.resampling.resample_torch import resample_torch_fornnunet, resample_torch_simple
 from scipy.stats import multivariate_normal
 from toothseg.toothseg.postprocess_predictions.assign_mincost_tooth_labels import process_case
 
@@ -19,6 +22,68 @@ import toothseg_inference as inference
 
 
 class ToothSegInferenceTest(unittest.TestCase):
+    def make_predictor(self):
+        stats = {"mean": 250.0, "std": 310.0, "percentile_00_5": -500.0, "percentile_99_5": 1800.0}
+        plans = SimpleNamespace(transpose_forward=[0, 1, 2],
+                                foreground_intensity_properties_per_channel={"0": stats})
+        resample = partial(resample_torch_fornnunet, force_separate_z=False)
+        config = SimpleNamespace(preprocessor_class=DefaultPreprocessor, spacing=[0.2] * 3,
+                                 normalization_schemes=["CTNormalization"], use_mask_for_norm=[False],
+                                 resampling_fn_data=resample, resampling_fn_seg=partial(resample, is_seg=True))
+        return SimpleNamespace(plans_manager=plans, configuration_manager=config, dataset_json={})
+
+    def test_ct_preprocessing_matches_nnunet_and_keeps_source_intact(self):
+        predictor = self.make_predictor()
+        config = predictor.configuration_manager
+        volume = np.zeros((11, 13, 15), dtype=np.float32)
+        volume[1:9, 2:12, 3:14] = -800
+        volume[2:6, 3:8, 4:8] = 2500
+        volume[4, 5, 6] = 0  # Enclosed hole must not change the crop.
+        spacing = (0.2,) * 3
+        for image, target in ((volume, 0.2), (volume[::-1, :, ::-1], 0.3), (np.zeros_like(volume), 0.3)):
+            with self.subTest(target=target, empty=not image.any()):
+                config.spacing = [target] * 3
+                original = image.copy()
+                expected, _, meta = DefaultPreprocessor(verbose=False).run_case_npy(
+                    image[None], None, {"spacing": spacing}, predictor.plans_manager, config, {},
+                )
+                with patch.object(DefaultPreprocessor, "run_case_npy") as full:
+                    data, bbox = inference.preprocess(image, spacing, predictor)
+                    full.assert_not_called()
+                np.testing.assert_array_equal(bbox, meta["bbox_used_for_cropping"])
+                np.testing.assert_array_equal(data, expected)
+                np.testing.assert_array_equal(image, original)
+
+    def test_only_disposable_boundary_image_is_normalized_in_place(self):
+        image = np.zeros((7, 9, 11), dtype=np.float32)
+        image[1:-1, 1:-1, 1:-1] = -800
+        predictor = self.make_predictor()
+        spacing = (0.2,) * 3
+        expected, bbox = inference.preprocess(image, spacing, predictor)
+        self.assertFalse(np.shares_memory(expected, image))
+        actual, bounds = inference.preprocess(image, spacing, predictor, overwrite_input=True)
+        self.assertTrue(np.shares_memory(actual, image))
+        np.testing.assert_array_equal(bounds, bbox)
+        np.testing.assert_array_equal(actual, expected)
+
+    def test_other_plans_keep_their_preprocessor(self):
+        class CustomPreprocessor(DefaultPreprocessor):
+            pass
+
+        volume = np.zeros((4, 5, 6), dtype=np.float32)
+        bounds = [[0, 4], [0, 5], [0, 6]]
+        for option in (dict(use_mask_for_norm=[True]), dict(normalization_schemes=["ZScoreNormalization"]),
+                       dict(preprocessor_class=CustomPreprocessor), dict(spacing=[0.3, 0.3])):
+            with self.subTest(option=option):
+                predictor = self.make_predictor()
+                vars(predictor.configuration_manager).update(option)
+                result = (volume[None], None, {"bbox_used_for_cropping": bounds})
+                with patch.object(DefaultPreprocessor, "run_case_npy", return_value=result) as full:
+                    data, bbox = inference.preprocess(volume, (0.2,) * 3, predictor)
+                    full.assert_called_once()
+                self.assertIs(data, result[0])
+                np.testing.assert_array_equal(bbox, bounds)
+
     def make_prior(self, root):
         prior = root / "pairs.json"
         prior.write_text(json.dumps({"means": np.zeros((32, 32, 2)).tolist(),
@@ -64,7 +129,9 @@ class ToothSegInferenceTest(unittest.TestCase):
         expected[1:20, :, 2:25] = logits.argmax(0).numpy()
         box = tuple(slice(a.min(), a.max() + 1) for a in np.nonzero(expected))
         components = (expected[box] != 0).astype(np.uint8)
-        with patch.object(inference, "predict", return_value=(logits, bbox)), \
+        borders = np.empty(logits.shape[1:], dtype=np.uint8)
+        inference.write_boundary_labels(borders, logits)
+        with patch.object(inference, "predict", return_value=(borders, bbox)), \
                 patch.object(inference, "convert_semantic_to_instanceseg",
                              return_value=components) as convert, \
                 patch.object(inference, "postprocess_instance_segmentation", side_effect=lambda x: x):
@@ -75,8 +142,8 @@ class ToothSegInferenceTest(unittest.TestCase):
     def test_empty_boundaries_report_no_teeth(self):
         volume = np.zeros((4, 5, 6), dtype=np.float32)
         bbox = np.array([[0, 4], [0, 5], [0, 6]])
-        logits = torch.zeros(3, *volume.shape, dtype=torch.float16)
-        with patch.object(inference, "predict", return_value=(logits, bbox)), \
+        borders = np.zeros_like(volume, dtype=np.uint8)
+        with patch.object(inference, "predict", return_value=(borders, bbox)), \
                 self.assertRaisesRegex(RuntimeError, "no tooth boundaries"):
             inference.find_instances(volume, (0.2,) * 3, None, torch.device("cpu"))
 
@@ -93,6 +160,53 @@ class ToothSegInferenceTest(unittest.TestCase):
                         patch.object(torch, "get_num_threads", return_value=8):
                     actual = inference.sample_probabilities(logits, bbox, points[:count])
                 np.testing.assert_array_equal(actual, expected)
+
+    def test_large_predictions_match_nnunet_with_padding_and_overlap(self):
+        torch.manual_seed(47)
+        bbox = np.array([[2, 10], [4, 41], [3, 37]])
+        points = np.array([[2, 4, 3], [9, 40, 36], [3, 22, 12], [5, 23, 12],
+                           [5, 23, 12], [0, 0, 0], [10, 4, 3]], dtype=np.int32)
+        # A padded Z axis, two nearly coincident slabs, and uneven Z steps.
+        for classes, shape in ((3, (11, 25, 50)), (3, (20, 13, 30)), (3, (44, 21, 17)),
+                               (33, (11, 25, 50)), (33, (37, 11, 50))):
+            with self.subTest(classes=classes, shape=shape):
+                data = torch.randn(1, *shape)
+                predictor = inference.nnUNetPredictor(device=torch.device("cpu"), use_mirroring=False,
+                                                      perform_everything_on_device=False, allow_tqdm=False,
+                                                      tile_step_size=0.75)
+                predictor.configuration_manager = SimpleNamespace(patch_size=[16] * 3)
+                predictor.label_manager = SimpleNamespace(num_segmentation_heads=classes)
+                predictor.network = torch.nn.Conv3d(1, classes, 3, padding=1)
+                predictor.list_of_parameters = [predictor.network.state_dict()]
+                steps = inference.compute_steps_for_sliding_window(np.maximum(shape, 16), (16,) * 3, 0.75)
+                dense = predictor.predict_logits_from_preprocessed_data(data)
+                if classes == 3:
+                    actual = inference.predict_large(predictor, data, steps, bbox, None, "boundaries")
+                    np.testing.assert_array_equal(actual, dense.argmax(0).numpy())
+                else:
+                    sparse = inference.predict_large(predictor, data, steps, bbox, points, "classes")
+                    self.assertLess(sparse.values.numel(), dense.numel())
+                    self.assertTrue(torch.equal(sparse.values, dense[(slice(None), *sparse.indices)]))
+                    np.testing.assert_array_equal(inference.sample_probabilities(sparse, bbox, points),
+                                                  inference.sample_probabilities(dense, bbox, points))
+
+    def test_large_class_predictions_skip_tiles_outside_tooth_support(self):
+        image = np.full((14, 17, 47), 200, dtype=np.float32)
+        points = np.array([[0, 0, 0], [1, 2, 1]], dtype=np.int32)
+        predictor = self.make_predictor()
+        predictor.configuration_manager.patch_size = [16] * 3
+        predictor.label_manager = SimpleNamespace(num_segmentation_heads=33)
+        predictor.device = torch.device("cpu")
+        predictor.tile_step_size = 0.75
+        predictor.network = torch.nn.Conv3d(1, 33, 1)
+        with patch.object(inference, "MAX_DENSE_LOGITS_BYTES", 1), \
+                patch.object(inference, "nnUNetPredictor", return_value=predictor), \
+                patch.object(inference, "initialize_predictor"), \
+                patch.object(predictor.network, "forward", wraps=predictor.network.forward) as forward:
+            sparse, _ = inference.predict(image, (0.2,) * 3, None, predictor.device, "classes", points=points)
+            self.assertIsInstance(sparse, inference.SparseLogits)
+            # Two overlapping tiles in Y, only the first tile in X.
+            self.assertEqual(forward.call_count, 2)
 
     def test_sparse_scores_match_dense_resampling(self):
         torch.manual_seed(7)
@@ -112,6 +226,21 @@ class ToothSegInferenceTest(unittest.TestCase):
         for shape in ((6, 9, 4), (13, 14, 11), labels.shape):
             reference = resample_torch_simple(torch.from_numpy(labels)[None], shape, is_seg=True)
             np.testing.assert_array_equal(inference.resize_instances(labels, shape), reference[0])
+
+    def test_restore_cropped_instances_matches_full_grid(self):
+        rng = np.random.default_rng(42)
+        shape = (10, 14, 18)
+        for start, stop in (((1, 2, 3), (9, 10, 15)), ((0, 1, 4), (10, 13, 18)),
+                            ((2, 4, 6), (4, 6, 8)), ((9, 13, 17), shape)):
+            box = tuple(slice(a, b) for a, b in zip(start, stop))
+            full = np.zeros(shape, dtype=np.uint8)
+            crop = rng.choice(np.array([1, 2, 7], dtype=np.uint8), size=full[box].shape)
+            full[box] = crop
+            for target in ((5, 7, 9), (5, 7, 10), shape):
+                with self.subTest(start=start, stop=stop, target=target):
+                    expected = inference.resize_instances(full, target)
+                    actual = inference.restore_instances(crop, box, shape, target)
+                    np.testing.assert_array_equal(actual, expected)
 
     def test_numbering_matches_toothseg_with_split_and_background(self):
         labels = np.zeros((5, 7, 12), dtype=np.uint8)
