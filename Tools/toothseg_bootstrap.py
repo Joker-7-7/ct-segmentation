@@ -41,6 +41,8 @@ def missing_checkpoints(results):
 
 
 def find_checkpoints(source):
+    if not (source / "toothseg/datasets/toothfairy2/fdi_pair_distrs.json").is_file():
+        raise RuntimeError(f"Missing ToothSeg source or tooth distributions in {source}")
     deployed = source.parent / "toothseg-model" / "nnUNet_results"
     if not missing_checkpoints(deployed):
         return deployed
@@ -65,10 +67,12 @@ def prepare_python(cache, source):
     subprocess.run(
         [str(python), "-m", "pip", "install", "-e", str(source),
          "SimpleITK", "nibabel", "scipy", "pandas"],
+        stdin=subprocess.DEVNULL,  # The worker's first request may already be in the pipe.
         check=True,
     )
     subprocess.run(
         [str(python), "-c", "import torch, nnunetv2, SimpleITK, nibabel, scipy, pandas, acvl_utils"],
+        stdin=subprocess.DEVNULL,
         check=True,
     )
     marker.write_text("1\n", encoding="ascii")
@@ -77,44 +81,46 @@ def prepare_python(cache, source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("input", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pulp", action="store_true")
     mode.add_argument("--with-pulp", action="store_true")
+    mode.add_argument("--serve", action="store_true")
     args = parser.parse_args()
+    if not args.serve and (args.input is None or args.output is None):
+        parser.error("input and output are required for a single prediction")
     try:
         source = args.source.resolve()
         name = "EndoPlanner" if args.pulp else "ToothSeg"
-        infer = source / "scripts" / ("pulp_inference.py" if args.pulp else "toothseg_inference.py")
+        script = "pulp_inference.py" if args.pulp else "toothseg_inference.py"
+        infer = source / "scripts" / ("toothseg_worker.py" if args.serve else script)
         if not infer.is_file():
             raise RuntimeError(f"{name} inference script is missing: {infer}")
+        arguments = [] if args.serve else [str(args.input), str(args.output), "--device", args.device]
         if args.pulp:
-            model_args = ["--checkpoint", str(find_pulp_checkpoint(source))]
-        else:
-            if not (source / "toothseg/datasets/toothfairy2/fdi_pair_distrs.json").is_file():
-                raise RuntimeError(f"Missing ToothSeg source or tooth distributions in {source}")
+            arguments.extend(["--checkpoint", str(find_pulp_checkpoint(source))])
+        elif not args.serve:
             models = find_checkpoints(source)
-            model_args = ["--nnunet-results", str(models)]
+            arguments.extend(["--nnunet-results", str(models)])
             if args.with_pulp:
-                model_args.extend(["--pulp-checkpoint", str(find_pulp_checkpoint(source))])
+                arguments.extend(["--pulp-checkpoint", str(find_pulp_checkpoint(source))])
         cache = args.cache.resolve()
         cache.mkdir(parents=True, exist_ok=True)
         python = prepare_python(cache, source)
-        progress(f"Loading {name} and PyTorch...")
+        progress("Starting segmentation worker..." if args.serve else f"Loading {name} and PyTorch...")
         env = os.environ.copy()
         env["PATH"] = str(python.parent) + os.pathsep + env.get("PATH", "")
         env["PYTHONPATH"] = str(source)
-        if not args.pulp:
+        if not args.pulp and not args.serve:
             env["nnUNet_results"] = str(models)
-            env["nnUNet_compile"] = "F"
+        env["nnUNet_compile"] = "F"
         subprocess.run(
-            [str(python), "-u", str(infer), str(args.input), str(args.output),
-             *model_args, "--device", args.device],
-            env=env,
+            [str(python), "-u", str(infer), *arguments],
+            env=env, stdin=sys.stdin if args.serve else None,
             check=True,
         )
         return 0

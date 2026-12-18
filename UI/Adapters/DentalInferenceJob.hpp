@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <thread>
 #include <functional>
 
@@ -45,11 +46,17 @@ private:
         Pulp
     };
     void startPython(Image::Pointer snapshot, QString device, Kind kind, LabelMetaData pulp);
+    void submitPython(const QString& program, const QStringList& arguments, const QByteArray& job);
+    void pythonStopped(QProcess* worker, const QString& error);
+    void retirePython();
     void finish(Mask::Pointer mask, QString error);
     void loadResult(QString path);
     void join();
-    void stopProcess();
+    void stopProcess(QProcess& process);
     QProcess process_;
+    QProcess* pythonWorker_ = nullptr; // QObject child, retired on idle or failure.
+    QTimer pythonIdle_;
+    bool pythonPending_ = false;
     std::unique_ptr<QTemporaryDir> directory_;
     Image::Pointer source_;
     std::thread io_;

@@ -40,6 +40,40 @@ def tile_limit(device):
     return 128
 
 
+def initialize_predictor(predictor, model):
+    # The published trainers differ only in augmentation. Build from the same
+    # plans without importing training code or allocating random CPU weights.
+    if torch.__version__ < "2.6" or not hasattr(np, "_core"):
+        predictor.initialize_from_trained_model_folder(str(model), use_folds=(5,))
+        return
+    from nnunetv2.utilities.get_network_from_plans import get_network_from_plans
+    from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
+    from nnunetv2.utilities.label_handling.label_handling import determine_num_input_channels
+
+    # These checkpoints store training metrics as NumPy scalars under their NumPy 1.x name.
+    scalars = [(np._core.multiarray.scalar, "numpy.core.multiarray.scalar"),
+               np.dtype, type(np.dtype(np.float32)), type(np.dtype(np.float64))]
+    with torch.serialization.safe_globals(scalars):
+        state = torch.load(model / "fold_5/checkpoint_final.pth", map_location="cpu",
+                           weights_only=True, mmap=True)
+    trainer = state["trainer_name"]
+    if trainer not in ("nnUNetTrainer", "nnUNetTrainer_onlyMirror01_DASegOrd0"):
+        predictor.initialize_from_trained_model_folder(str(model), use_folds=(5,))
+        return
+    dataset = json.loads((model / "dataset.json").read_text(encoding="utf-8"))
+    plans = PlansManager(str(model / "plans.json"))
+    config = plans.get_configuration(state["init_args"]["configuration"])
+    inputs = determine_num_input_channels(plans, config, dataset)
+    outputs = plans.get_label_manager(dataset).num_segmentation_heads
+    with torch.device("meta"):
+        network = get_network_from_plans(config.network_arch_class_name, config.network_arch_init_kwargs,
+                                         config.network_arch_init_kwargs_req_import, inputs, outputs,
+                                         allow_init=False, deep_supervision=False)
+    weights = state["network_weights"]
+    network.load_state_dict(weights, assign=True)
+    predictor.manual_initialization(network, plans, config, [weights], dataset, trainer, None)
+
+
 def predict(volume, spacing, model, device, stage):
     """Keep the sliding window accumulator on the host. Only tiles run on CUDA."""
     progress(f"{stage}: preparing {device.type.upper()} inference...")
@@ -48,7 +82,7 @@ def predict(volume, spacing, model, device, stage):
     if device.type == "cuda":
         # Autotuning large 3D convolutions can exhaust laptop GPU memory before tile 1.
         torch.backends.cudnn.benchmark = False
-    predictor.initialize_from_trained_model_folder(str(model), use_folds=(5,))
+    initialize_predictor(predictor, model)
     config = predictor.configuration_manager
     if list(predictor.plans_manager.transpose_forward) != [0, 1, 2]:
         raise RuntimeError("Unexpected ToothSeg axis order")
@@ -142,12 +176,19 @@ def sample_probabilities(logits, bbox, points):
     grid = (2 * (relative[:, ::-1] + 0.5) / size[::-1] - 1).astype(np.float32)
     grid = torch.from_numpy(grid)[None, None, None]
     scores = torch.empty((len(points), logits.shape[0]), dtype=torch.float32)
-    for channel, values in enumerate(logits):
-        sampled = F.grid_sample(values[None, None].float(), grid, mode="bilinear",
-                                padding_mode="border", align_corners=False)
-        scores[:, channel] = sampled.flatten()
-        if (channel + 1) % 4 == 0 or channel + 1 == len(logits):
-            progress(f"Scoring teeth: {channel + 1}/{len(logits)} classes")
+    # grid_sample parallelizes over the batch. Keep the temporary float32 data
+    # within 64 MiB or one channel for large scans, sharing the same point grid.
+    bytes_per_channel = 4 * (logits[0].numel() + len(points))
+    batch = min(4, max(1, (64 << 20) // bytes_per_channel))
+    for first in range(0, len(logits), batch):
+        values = logits[first:first + batch, None]
+        end = first + len(values)
+        sampled = F.grid_sample(values.float(), grid.expand(len(values), -1, -1, -1, -1),
+                                mode="bilinear", padding_mode="border", align_corners=False)
+        scores[:, first:end] = sampled.flatten(1).T
+        del sampled
+        if end % 4 == 0 or end == len(logits):
+            progress(f"Scoring teeth: {end}/{len(logits)} classes")
     probabilities = scores.softmax(1).numpy()
     outside = np.any((relative < 0) | (relative >= size), axis=1)
     probabilities[outside] = 0

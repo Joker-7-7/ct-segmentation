@@ -1,10 +1,13 @@
 """CPU regression tests for the EndoPlanner crop contract, without weights or CT data."""
 
+import hashlib
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import weakref
 
 import nibabel as nib
 import numpy as np
@@ -12,6 +15,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Tools"))
 import pulp_inference as pulp
+import toothseg_worker as worker
 from toothseg_bootstrap import find_pulp_checkpoint, PULP_CHECKPOINT
 
 
@@ -103,6 +107,51 @@ class PulpInferenceTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "SHA-256"):
                     pulp.load_model(find_pulp_checkpoint(source), "cpu")
                 load.assert_not_called()
+
+    def test_worker_releases_crop_and_mask_between_requests(self):
+        buffers = []
+
+        def segment(volume, model, device):
+            mask = np.ones(volume.shape, dtype=np.uint8)
+            buffers.extend((weakref.ref(volume), weakref.ref(mask)))
+            return mask
+
+        def requests(root):
+            for index in range(2):
+                directory = root / str(index)
+                directory.mkdir()
+                crop = nib.Nifti1Image(np.zeros((4, 5, 6), np.float32), np.eye(4))
+                nib.save(crop, directory / "input.nii")
+                yield json.dumps(dict(directory=str(directory), mode="pulp", device="cpu")).encode()
+                self.assertTrue((directory / "output.nii.gz").is_file())
+                self.assertEqual(len(buffers), 2)
+                self.assertTrue(all(ref() is None for ref in buffers))
+                buffers.clear()
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "find_pulp_checkpoint"), \
+                patch.object(pulp, "load_model"), patch.object(pulp, "segment_crop", new=segment):
+            worker.serve(Path(tmp), requests(Path(tmp)))
+
+    def test_only_verified_weights_are_reused_until_checkpoint_changes(self):
+        self.addCleanup(pulp._verified_weights.cache_clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / PULP_CHECKPOINT
+            torch.save({"model_state_dict": {"seg_outputs.4.bias": torch.ones(2),
+                                             "unrelated": torch.ones(1)}}, path)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with patch.object(pulp, "MODEL_SHA256", digest), \
+                    patch.object(pulp, "EndoPlannerSegmentation") as model, \
+                    patch.object(torch, "load", wraps=torch.load) as load:
+                pulp.load_model(path, "cpu")
+                pulp.load_model(path, "cpu")
+                load.assert_called_once()
+                weights = model.return_value.load_state_dict.call_args.args[0]
+                self.assertEqual(list(weights), ["bias"])
+                self.assertEqual(weights["bias"].device.type, "cpu")
+                path.write_bytes(b"replaced")
+                with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                    pulp.load_model(path, "cpu")
+                load.assert_called_once()
 
 
 if __name__ == "__main__":

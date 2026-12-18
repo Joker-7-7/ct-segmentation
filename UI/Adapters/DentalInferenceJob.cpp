@@ -2,10 +2,13 @@
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 #include <itkImageFileWriter.h>
 #include <itkImageFileReader.h>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -14,20 +17,14 @@
 DentalInferenceJob::DentalInferenceJob(QObject* parent) :
     QObject(parent)
 {
+    pythonIdle_.setSingleShot(true);
+    pythonIdle_.setTimerType(Qt::PreciseTimer);
+    pythonIdle_.setInterval(std::chrono::minutes{ 2 });
+    connect(&pythonIdle_, &QTimer::timeout, this, &DentalInferenceJob::retirePython);
     connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
-        // QProcess may split a message across reads. Ignore library diagnostics on stdout.
-        const auto prefix = QByteArrayLiteral("TOOTHSEG_PROGRESS ");
         while (process_.canReadLine())
         {
-            auto line = process_.readLine().trimmed();
-            if (kind_ != Kind::WholeCt)
-            {
-                if (line.startsWith(prefix) == false)
-                {
-                    continue;
-                }
-                line.remove(0, prefix.size());
-            }
+            const auto line = process_.readLine().trimmed();
             if (progress && cancelled_ == false && line.isEmpty() == false)
             {
                 progress(QString::fromUtf8(line));
@@ -79,8 +76,14 @@ DentalInferenceJob::~DentalInferenceJob()
     disconnect(&process_, nullptr, this, nullptr);
     if (process_.state() != QProcess::NotRunning)
     {
-        stopProcess();
+        stopProcess(process_);
         process_.waitForFinished(-1);
+    }
+    if (pythonWorker_)
+    {
+        disconnect(pythonWorker_, nullptr, this, nullptr);
+        stopProcess(*pythonWorker_);
+        pythonWorker_->waitForFinished(-1);
     }
     join(); // queued callbacks are discarded when QObject is destroyed
 }
@@ -93,23 +96,23 @@ void DentalInferenceJob::join()
     }
 }
 
-void DentalInferenceJob::stopProcess()
+void DentalInferenceJob::stopProcess(QProcess& process)
 {
-    if (process_.state() == QProcess::NotRunning)
+    if (process.state() == QProcess::NotRunning)
     {
         return;
     }
 #ifdef Q_OS_WIN
-    if (kind_ != Kind::WholeCt)
+    if (&process == pythonWorker_ && process.processId() > 0)
     {
         QProcess::execute(
-            "taskkill", { "/PID", QString::number(process_.processId()), "/T", "/F" }
+            "taskkill", { "/PID", QString::number(process.processId()), "/T", "/F" }
         );
     }
 #endif
-    if (process_.state() != QProcess::NotRunning)
+    if (process.state() != QProcess::NotRunning)
     {
-        process_.kill();
+        process.kill();
     }
 }
 
@@ -195,6 +198,7 @@ void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, 
     active_ = true;
     cancelled_ = false;
     kind_ = Kind::WholeCt;
+    retirePython();
     processError_.clear();
     source_ = snapshot;
     try
@@ -334,22 +338,18 @@ void DentalInferenceJob::startPython(
         source_->CopyInformation(snapshot);
         source_->SetRegions(snapshot->GetLargestPossibleRegion());
         const QString input = directory_->filePath("input.nii");
-        const QString output = directory_->filePath("output.nii.gz");
         QStringList arguments;
         if (launcher)
         {
             arguments << "-3";
         }
-        arguments << "-u" << script << input << output << "--source" << sourceDirectory << "--cache"
-                  << cache << "--device" << device;
-        if (isPulp())
-        {
-            arguments << "--pulp";
-        }
-        else if (kind_ == Kind::TeethAndPulp)
-        {
-            arguments << "--with-pulp";
-        }
+        arguments << "-u" << script << "--serve" << "--source" << sourceDirectory << "--cache"
+                  << cache;
+        const auto mode = isPulp() ? "pulp" : (kind == Kind::TeethAndPulp ? "combined" : "teeth");
+        const QJsonObject request{ { "directory", directory_->path() },
+                                   { "mode", mode },
+                                   { "device", device } };
+        const auto job = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
         if (progress)
         {
             progress(
@@ -357,7 +357,7 @@ void DentalInferenceJob::startPython(
             );
         }
         join();
-        io_ = std::thread([this, snapshot, input, python, arguments] {
+        io_ = std::thread([this, snapshot, input, python, arguments, job] {
             QString error;
             try
             {
@@ -372,14 +372,14 @@ void DentalInferenceJob::startPython(
             }
             QMetaObject::invokeMethod(
                 this,
-                [this, error, python, arguments] {
+                [this, error, python, arguments, job] {
                     join();
                     if (cancelled_ || error.isEmpty() == false)
                     {
                         finish({}, error);
                         return;
                     }
-                    process_.start(python, arguments);
+                    submitPython(python, arguments, job);
                 },
                 Qt::QueuedConnection
             );
@@ -388,6 +388,94 @@ void DentalInferenceJob::startPython(
     catch (const std::exception& e)
     {
         finish({}, QString::fromUtf8(e.what()));
+    }
+}
+
+void DentalInferenceJob::retirePython()
+{
+    pythonIdle_.stop();
+    if (pythonWorker_)
+    {
+        // EOF releases the interpreter. A new job can start while this one shuts down.
+        pythonWorker_->closeWriteChannel();
+        pythonWorker_ = nullptr;
+    }
+}
+
+void DentalInferenceJob::pythonStopped(QProcess* worker, const QString& error)
+{
+    worker->deleteLater();
+    if (worker != pythonWorker_)
+    {
+        return;
+    }
+    pythonWorker_ = nullptr;
+    pythonIdle_.stop();
+    if (pythonPending_)
+    {
+        pythonPending_ = false;
+        processError_ += QString::fromUtf8(worker->readAllStandardError());
+        finish({}, cancelled_ ? QString{} : error + "\n" + processError_.right(8192));
+    }
+}
+
+void DentalInferenceJob::submitPython(
+    const QString& program, const QStringList& arguments, const QByteArray& job
+)
+{
+    pythonIdle_.stop();
+    pythonPending_ = true;
+    if (!pythonWorker_)
+    {
+        auto* worker = new QProcess(this);
+        pythonWorker_ = worker;
+        connect(worker, &QProcess::readyReadStandardOutput, this, [this, worker] {
+            const auto prefix = QByteArrayLiteral("TOOTHSEG_PROGRESS ");
+            while (worker->canReadLine())
+            {
+                const auto line = worker->readLine().trimmed();
+                if (worker != pythonWorker_ || !pythonPending_ || cancelled_)
+                {
+                    continue;
+                }
+                if (line == "TOOTHSEG_DONE")
+                {
+                    pythonPending_ = false;
+                    pythonIdle_.start();
+                    loadResult(directory_->filePath("output.nii.gz"));
+                }
+                else if (progress && line.startsWith(prefix))
+                {
+                    progress(QString::fromUtf8(line.mid(prefix.size())));
+                }
+            }
+        });
+        connect(worker, &QProcess::readyReadStandardError, this, [this, worker] {
+            const auto message = QString::fromUtf8(worker->readAllStandardError());
+            if (worker == pythonWorker_ && pythonPending_)
+            {
+                processError_ = (processError_ + message).right(8192);
+            }
+        });
+        connect(worker, &QProcess::errorOccurred, this, [this, worker](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+            {
+                pythonStopped(worker, worker->errorString());
+            }
+            else if (error == QProcess::WriteError && worker == pythonWorker_)
+            {
+                stopProcess(*worker);
+            }
+        });
+        connect(worker, &QProcess::finished, this, [this, worker](int code) {
+            pythonStopped(worker, QString("Segmentation worker stopped (exit %1).").arg(code));
+        });
+        worker->start(program, arguments);
+    }
+    auto* worker = pythonWorker_;
+    if (worker && worker->write(job) != job.size() && pythonWorker_ == worker)
+    {
+        stopProcess(*worker);
     }
 }
 
@@ -400,7 +488,11 @@ void DentalInferenceJob::cancel()
     cancelled_ = true;
     if (process_.state() != QProcess::NotRunning)
     {
-        stopProcess();
+        stopProcess(process_);
+    }
+    if (pythonPending_ && pythonWorker_)
+    {
+        stopProcess(*pythonWorker_);
     }
     if (progress)
     {

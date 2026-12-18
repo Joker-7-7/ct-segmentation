@@ -79,6 +79,7 @@ add_custom_target(ToothSegModelFiles ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/Tools/toothseg_bootstrap.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Tools/toothseg_worker.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/Tools/toothseg_inference.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/Tools/pulp_inference.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/Tools/EndoPlanner-LICENSE"

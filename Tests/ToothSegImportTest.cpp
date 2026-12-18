@@ -3,6 +3,7 @@
 #include "Backend/Segmentation/PulpSegmentation.hpp"
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QPointer>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <itkImageFileReader.h>
@@ -394,6 +395,34 @@ namespace
             layer->GetBufferedRegion().GetSize() == input.image->GetBufferedRegion().GetSize(),
             "Wrong EndoPlanner output dimensions"
         );
+        QPointer<QProcess> worker = job.findChild<QProcess*>();
+        Check(worker && worker->state() == QProcess::Running, "Python worker was not retained");
+        const auto pid = worker->processId();
+        job.startPulp(input, args[5]);
+        wait();
+        Check(
+            result && !cancelled && worker && worker->processId() == pid,
+            "Repeated pulp inference did not reuse the worker"
+        );
+        PlacePulpMask(*teeth, *result, tooth, input.label.label);
+
+        job.progress = [&](const QString& message) {
+            if (message.startsWith("Verifying and loading EndoPlanner"))
+            {
+                job.cancel();
+            }
+        };
+        job.startPulp(input, args[5]);
+        wait();
+        Check(
+            cancelled && !result && (!worker || worker->state() == QProcess::NotRunning),
+            "Cancelling active inference left a running worker or returned a mask"
+        );
+        job.progress = {};
+        job.startPulp(input, args[5]);
+        wait();
+        Check(result && !cancelled, "Pulp inference did not recover after cancellation");
+        PlacePulpMask(*teeth, *result, tooth, input.label.label);
         std::cout << "Pulp inference passed for tooth class " << toothClass << '\n';
     }
 

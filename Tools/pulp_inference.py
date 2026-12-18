@@ -6,6 +6,7 @@ Only the final segmentation branch is needed. No Slicer or planning dependencies
 """
 
 import argparse
+from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
@@ -88,7 +89,9 @@ class EndoPlannerSegmentation(nn.Module):
         return self.conv_out(self.activation(self.bn2(self.conv2(x))))
 
 
-def load_model(checkpoint, device):
+@lru_cache(maxsize=1)
+def _verified_weights(checkpoint, file_version):
+    """Cache only the verified segmentation weights on CPU between requests."""
     with checkpoint.open("rb") as stream:
         digest = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -97,11 +100,17 @@ def load_model(checkpoint, device):
             raise RuntimeError("EndoPlanner checkpoint SHA-256 mismatch. Reinstall the model.")
         stream.seek(0)
         state = torch.load(stream, map_location="cpu", weights_only=True)["model_state_dict"]
-    model = EndoPlannerSegmentation()
     prefixes = ("conv_blocks_context.", "conv_blocks_localization.", "upsample_layers.",
                 "seg_outputs.4.")
-    model.load_state_dict({key.removeprefix("seg_outputs.4."): value
-                           for key, value in state.items() if key.startswith(prefixes)})
+    return {key.removeprefix("seg_outputs.4."): value
+            for key, value in state.items() if key.startswith(prefixes)}
+
+
+def load_model(checkpoint, device):
+    info = checkpoint.stat()
+    weights = _verified_weights(checkpoint, (info.st_ino, info.st_size, info.st_mtime_ns))
+    model = EndoPlannerSegmentation()
+    model.load_state_dict(weights)
     return model.eval().to(device)
 
 
