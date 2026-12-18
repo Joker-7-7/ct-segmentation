@@ -57,14 +57,6 @@ namespace Dental
                     static_cast<int>(std::floor(x + .5)), 0, static_cast<int>(line.size()) - 1
                 )];
             }
-            if (order == 1)
-            {
-                x = std::clamp(x, 0.0, static_cast<double>(line.size() - 1));
-                const int i = static_cast<int>(std::floor(x));
-                const double t = x - i;
-                return line[i] * (1 - t) +
-                       line[std::min(i + 1, static_cast<int>(line.size()) - 1)] * t;
-            }
             x += 12;
             const int i = static_cast<int>(std::floor(x));
             const double t = x - i, u = 1 - t;
@@ -73,6 +65,39 @@ namespace Dental
                     coefficients[i + 1] * (-3 * t * t * t + 3 * t * t + 3 * t + 1) +
                     coefficients[i + 2] * t * t * t) /
                    6;
+        }
+
+        void ResizeLinearAxis(const Volume& input, Volume& output, int axis, std::size_t stride)
+        {
+            // All lines use the same coordinates. Interpolate contiguous spans in storage order.
+            struct LinearSample
+            {
+                std::size_t left;
+                std::size_t right;
+                double weight;
+            };
+            const int n = input.shape[axis], m = output.shape[axis];
+            std::vector<LinearSample> samples(m);
+            for (int i = 0; i < m; ++i)
+            {
+                const double x = std::clamp((i + .5) * n / m - .5, 0.0, static_cast<double>(n - 1));
+                const int left = static_cast<int>(std::floor(x));
+                samples[i] = { left * stride, std::min(left + 1, n - 1) * stride, x - left };
+            }
+            auto dest = output.data.begin();
+            for (std::size_t base = 0; base < input.data.size(); base += n * stride)
+            {
+                for (const auto& sample : samples)
+                {
+                    const auto* left = input.data.data() + base + sample.left;
+                    const auto* right = input.data.data() + base + sample.right;
+                    const double t = sample.weight;
+                    for (std::size_t j = 0; j < stride; ++j)
+                    {
+                        *dest++ = static_cast<float>(left[j] * (1 - t) + right[j] * t);
+                    }
+                }
+            }
         }
     } // namespace
     Volume Resize(const Volume& input, const Shape& shape, int order, int nearestAxis)
@@ -130,9 +155,15 @@ namespace Dental
             {
                 stride *= current.shape[a];
             }
+            const int axisOrder = axis == nearestAxis ? 0 : order;
+            if (axisOrder == 1)
+            {
+                ResizeLinearAxis(current, next, axis, stride);
+                current = std::move(next);
+                continue;
+            }
             const int n = current.shape[axis], m = nextShape[axis];
             const auto outer = current.data.size() / (stride * n);
-            const int axisOrder = axis == nearestAxis ? 0 : order;
             std::vector<double> line(n);
             for (std::size_t block = 0; block < outer; ++block)
             {

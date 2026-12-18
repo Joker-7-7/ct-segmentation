@@ -2,6 +2,7 @@
 #include <itkImage.h>
 #include <itkImageFileReader.h>
 #include <itkImageFileWriter.h>
+#include <itkMultiThreaderBase.h>
 #include <itkConnectedComponentImageFilter.h>
 #include <itkRelabelComponentImageFilter.h>
 #include <onnxruntime_cxx_api.h>
@@ -12,6 +13,7 @@
 #include <QJsonArray>
 #include <QDir>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -320,6 +322,11 @@ namespace
                    bSteps = Dental::Steps(padded[1], Patch[1]),
                    cSteps = Dental::Steps(padded[2], Patch[2]);
         const auto total = aSteps.size() * bSteps.size() * cSteps.size();
+        auto threader = itk::MultiThreaderBase::New();
+        // A padded axis has a single step, so the zero margins never move between blocks.
+        const Shape extent{ std::min(Patch[0], resampled[0]),
+                            std::min(Patch[1], resampled[1]),
+                            std::min(Patch[2], resampled[2]) };
         std::size_t done = 0;
         const char* inputs[]{ "image" };
         const char* outputs[]{ "logits" };
@@ -329,20 +336,15 @@ namespace
             {
                 for (int c : cSteps)
                 {
-                    for (int i = 0; i < Patch[0]; ++i)
+                    for (int i = 0; i < extent[0]; ++i)
                     {
-                        for (int j = 0; j < Patch[1]; ++j)
+                        for (int j = 0; j < extent[1]; ++j)
                         {
-                            for (int k = 0; k < Patch[2]; ++k)
-                            {
-                                const int y = a + i - pad[0], z = b + j - pad[1],
-                                          x = c + k - pad[2];
-                                patch[Offset(Patch, i, j, k)] =
-                                    y >= 0 && y < resampled[0] && z >= 0 && z < resampled[1] &&
-                                            x >= 0 && x < resampled[2]
-                                        ? input.data[Offset(resampled, y, z, x)]
-                                        : 0.f;
-                            }
+                            std::copy_n(
+                                input.data.data() + Offset(resampled, a + i, b + j, c),
+                                extent[2],
+                                patch.data() + Offset(Patch, i + pad[0], j + pad[1], pad[2])
+                            );
                         }
                     }
                     auto prediction =
@@ -353,8 +355,10 @@ namespace
                         throw std::runtime_error("Unexpected ONNX output tensor size");
                     }
                     const auto logits = prediction[0].GetTensorData<float>();
-                    for (int i = 0; i < Patch[0]; ++i)
-                    {
+                    // Planes are disjoint within a patch. Finish it before adding overlapping
+                    // patches so the order of the FP16 additions stays unchanged.
+                    std::atomic<bool> invalid{ false };
+                    auto accumulatePlane = [&](int i) {
                         for (int j = 0; j < Patch[1]; ++j)
                         {
                             for (int k = 0; k < Patch[2]; ++k)
@@ -368,15 +372,19 @@ namespace
                                     const float value = logits[label * patchCount + local];
                                     if (std::isfinite(value) == false)
                                     {
-                                        throw std::runtime_error(
-                                            "Inference produced non-finite logits"
-                                        );
+                                        invalid = true;
+                                        return;
                                     }
                                     auto& sum = result.logits[label * voxelCount + global];
                                     sum = Ort::Float16_t(sum.ToFloat() + value * gaussian[local]);
                                 }
                             }
                         }
+                    };
+                    threader->ParallelizeArray(0, Patch[0], accumulatePlane, nullptr);
+                    if (invalid)
+                    {
+                        throw std::runtime_error("Inference produced non-finite logits");
                     }
                     std::cout << "Blocks " << ++done << "/" << total << std::endl;
                 }
@@ -397,39 +405,49 @@ namespace
         // Resample logits before argmax; resampling a discrete mask changes boundaries.
         std::vector<float> best(Dental::Count(cropped), -std::numeric_limits<float>::infinity());
         std::vector<unsigned short> labels(best.size(), 0);
+        auto threader = itk::MultiThreaderBase::New();
+        const auto planeSize = best.size() / cropped[0];
         for (int label = 0; label < ClassCount; ++label)
         {
             Volume probabilities{ resampled, std::vector<float>(Dental::Count(resampled)) };
-            for (int y = 0; y < resampled[0]; ++y)
-            {
+            std::atomic<bool> invalid{ false };
+            auto normalizePlane = [&](int y) {
                 for (int z = 0; z < resampled[1]; ++z)
                 {
                     for (int x = 0; x < resampled[2]; ++x)
                     {
                         const auto global = Offset(padded, y + pad[0], z + pad[1], x + pad[2]);
-                        const float value = Ort::Float16_t(
-                                                accumulation.logits[label * voxelCount + global].ToFloat() /
-                                                accumulation.weights[global].ToFloat()
-                        )
-                                                .ToFloat();
+                        const float sum = accumulation.logits[label * voxelCount + global].ToFloat();
+                        const float weight = accumulation.weights[global].ToFloat();
+                        const float value = Ort::Float16_t(sum / weight).ToFloat();
                         if (std::isfinite(value) == false)
                         {
-                            throw std::runtime_error("Non-finite accumulated logits");
+                            invalid = true;
+                            return;
                         }
                         probabilities.data[Offset(resampled, y, z, x)] = value;
                     }
                 }
+            };
+            threader->ParallelizeArray(0, resampled[0], normalizePlane, nullptr);
+            if (invalid)
+            {
+                throw std::runtime_error("Non-finite accumulated logits");
             }
             probabilities = Dental::Resize(probabilities, cropped, 1, separateAxis);
-            for (std::size_t i = 0; i < best.size(); ++i)
-            {
-                const float value = Ort::Float16_t(probabilities.data[i]).ToFloat();
-                if (value > best[i])
+            auto selectPlane = [&](std::size_t y) {
+                const auto end = (y + 1) * planeSize;
+                for (std::size_t i = y * planeSize; i < end; ++i)
                 {
-                    best[i] = value;
-                    labels[i] = static_cast<unsigned short>(label);
+                    const float value = Ort::Float16_t(probabilities.data[i]).ToFloat();
+                    if (value > best[i])
+                    {
+                        best[i] = value;
+                        labels[i] = static_cast<unsigned short>(label);
+                    }
                 }
-            }
+            };
+            threader->ParallelizeArray(0, cropped[0], selectPlane, nullptr);
         }
         return labels;
     }
@@ -512,9 +530,10 @@ namespace
         input = Dental::Resize(input, plan.resampled, 3, plan.separateAxis);
         Ort::Env environment(ORT_LOGGING_LEVEL_WARNING, "DentalSegmentator");
         Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(4);
+        // Let ONNX Runtime size the CPU inference pool. Keep the host limit for CUDA.
         if (device == "cuda")
         {
+            options.SetIntraOpNumThreads(4);
             OrtCUDAProviderOptions cudaOptions{};
             cudaOptions.device_id = 0;
             try

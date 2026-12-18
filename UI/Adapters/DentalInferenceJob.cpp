@@ -233,7 +233,7 @@ void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, 
         {
             progress("Preparing CT...");
         }
-        const auto input = directory_->filePath("input.nii.gz"),
+        const auto input = directory_->filePath("input.nii"),
                    output = directory_->filePath("output.nii.gz");
         join();
         io_ = std::thread([this, snapshot, input, output, program, modelDirectory, device] {

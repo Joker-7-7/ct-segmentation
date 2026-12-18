@@ -64,6 +64,8 @@ The optional `DentalInference.exe` runs DentalSegmentator on CPU or NVIDIA CUDA.
 
 The model and runtime binaries are local assets and are not committed to GitHub. Only the DentalSegmentator `Dataset111_453CT` model is supported; arbitrary nnU-Net models are not. Automatically generated labels can be edited manually.
 
+Whole-CT inference uses an uncompressed float32 NIfTI file in the temporary directory. Allow four bytes per input voxel (512 MiB for a 512 × 512 × 512 scan) plus space for the compressed mask.
+
 ### Segmenting individual teeth with ToothSeg
 
 Place the [ToothSeg source tree](https://github.com/MIC-DKFZ/ToothSeg) in `LocalAssets/toothseg-source/` before configuring CMake. The directory should contain `pyproject.toml`, `setup.py`, `LICENSE`, `README.md` and the `toothseg/` package. CMake copies these files beside the executable. To keep an existing checkout next to this repository, configure with `-DTOOTHSEG_SOURCE_DIR=../ToothSeg`. Python 3.9 or newer must be installed. On Windows the application prefers `python` from `PATH`, then the `py -3` launcher.
