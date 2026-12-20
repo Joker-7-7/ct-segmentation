@@ -28,6 +28,7 @@ namespace Dicom::Viewer::Slicer
 {
     class AbstractSliceData : public vtkObject
     {
+        friend struct SliceTestAccess;
     public:
         enum class ProjectionType
         {
