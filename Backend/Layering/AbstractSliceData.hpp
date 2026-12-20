@@ -6,7 +6,7 @@
 #include <vtkNew.h>
 #include <vtkSmartPointer.h>
 #include <vtkRenderer.h>
-#include <vtkrenderWindowInteractor.h>
+#include <vtkRenderWindowInteractor.h>
 #include <vtkImageResliceMapper.h>
 #include <vtkInteractorStyleImage.h>
 #include <vtkImageActor.h>

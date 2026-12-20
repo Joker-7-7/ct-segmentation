@@ -1,8 +1,6 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.20)
 
-project(Segmentation VERSION 0.1 LANGUAGES CXX)
-
-set(CMAKE_INCLUDE_CURRENT_DIR ON)
+project(Segmentation VERSION 0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,10 +19,23 @@ find_package(Qt6 REQUIRED COMPONENTS
 )
 
 find_package(Boost 1.85.0 REQUIRED)
-find_package(VTK COMPONENTS REQUIRED)
-find_package(ITK REQUIRED COMPONENTS)
-
-include( ${ITK_USE_FILE} ) 
+find_package(VTK REQUIRED COMPONENTS
+    CommonComputationalGeometry GUISupportQt InteractionImage InteractionStyle
+    InteractionWidgets IOImage ImagingSources ImagingStencil ImagingGeneral
+    RenderingAnnotation RenderingFreeType RenderingImage RenderingOpenGL2
+    RenderingVolumeOpenGL2
+)
+set(SEGMENTATION_VTK_LIBRARIES ${VTK_LIBRARIES})
+# vtk-dicom can be built inside VTK (Windows SDK) or installed separately.
+if(NOT TARGET VTK::DICOM)
+    find_package(DICOM CONFIG REQUIRED)
+endif()
+find_package(ITK REQUIRED COMPONENTS
+    ITKVtkGlue ITKIOGDCM ITKIONIFTI ITKAnisotropicSmoothing ITKConnectedComponents
+    ITKDistanceMap ITKImageGradient ITKImageGrid ITKImageIntensity ITKImageStatistics
+    ITKThresholding ITKWatersheds
+)
+include(${ITK_USE_FILE})
 
 set(Sources "")
 set(Headers "")
@@ -44,7 +55,14 @@ list(APPEND Sources ${ui_sources})
 file (GLOB         QtResources *.qrc)
 file (COPY ${CMAKE_CURRENT_SOURCE_DIR}/Gui/Assets DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 
-add_executable(${PROJECT_NAME} WIN32 ${Sources}  ${QtResources} ${Headers})
+add_executable(${PROJECT_NAME} WIN32 MACOSX_BUNDLE ${Sources} ${QtResources} ${Headers})
+if(APPLE)
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.github.joker-7-7.ct-segmentation"
+        MACOSX_BUNDLE_BUNDLE_NAME "CT Segmentation"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    )
+endif()
 
 set(TOOTHSEG_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/toothseg-source" CACHE PATH "Local ToothSeg source tree")
 set(TOOTHSEG_MODEL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/toothseg-model/nnUNet_results" CACHE PATH "Extracted ToothSeg checkpoints")
@@ -107,13 +125,13 @@ target_include_directories(${PROJECT_NAME} PUBLIC ${Boost_INCLUDE_DIR})
 
 target_link_libraries(${PROJECT_NAME}
                                 PRIVATE Qt6::Core Qt6::Quick Qt6::Network
-                                PRIVATE ${VTK_LIBRARIES}
+                                PRIVATE VTK::DICOM ${SEGMENTATION_VTK_LIBRARIES}
                                 PRIVATE ${ITK_LIBRARIES}
 )
 
 vtk_module_autoinit(
     TARGETS ${PROJECT_NAME}
-    MODULES ${VTK_LIBRARIES}
+    MODULES ${SEGMENTATION_VTK_LIBRARIES}
 )
 
 option(SEGMENTATION_BUILD_TESTS "Build label-system regression tests" OFF)
@@ -136,8 +154,8 @@ if(SEGMENTATION_BUILD_TESTS)
         Backend/Segmentation/LabelRegistry.cpp
         Backend/Segmentation/LabelMeshBuilder.cpp)
     target_include_directories(SegmentationLabelsTest PRIVATE ${Boost_INCLUDE_DIR})
-    target_link_libraries(SegmentationLabelsTest PRIVATE Qt6::Core Qt6::Gui ${VTK_LIBRARIES} ${ITK_LIBRARIES})
-    vtk_module_autoinit(TARGETS SegmentationLabelsTest MODULES ${VTK_LIBRARIES})
+    target_link_libraries(SegmentationLabelsTest PRIVATE Qt6::Core Qt6::Gui ${SEGMENTATION_VTK_LIBRARIES} ${ITK_LIBRARIES})
+    vtk_module_autoinit(TARGETS SegmentationLabelsTest MODULES ${SEGMENTATION_VTK_LIBRARIES})
     add_test(NAME segmentation-labels COMMAND SegmentationLabelsTest)
     add_executable(ToothSegImportTest
         Tests/ToothSegImportTest.cpp
@@ -145,12 +163,16 @@ if(SEGMENTATION_BUILD_TESTS)
         Backend/Segmentation/MergeToothSeg.cpp
         Backend/Segmentation/PulpSegmentation.cpp
         Backend/Segmentation/LabelMetaData.cpp)
-    target_link_libraries(ToothSegImportTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${VTK_LIBRARIES})
+    target_link_libraries(ToothSegImportTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})
     target_include_directories(ToothSegImportTest PRIVATE ${Boost_INCLUDE_DIR})
     add_test(NAME toothseg-import COMMAND ToothSegImportTest)
 endif()
 
-set(DENTAL_ORT_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-win-x64-1.20.1")
+if(APPLE)
+    set(DENTAL_ORT_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-osx-${CMAKE_SYSTEM_PROCESSOR}-1.20.1")
+elseif(WIN32)
+    set(DENTAL_ORT_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-win-x64-1.20.1")
+endif()
 set(DENTAL_ORT_GPU "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/onnxruntime-win-x64-gpu-1.20.1")
 if(WIN32 AND EXISTS "${DENTAL_ORT_GPU}/lib/onnxruntime_providers_cuda.dll"
          AND EXISTS "${DENTAL_ORT_GPU}/lib/onnxruntime_providers_shared.dll")
@@ -158,7 +180,7 @@ if(WIN32 AND EXISTS "${DENTAL_ORT_GPU}/lib/onnxruntime_providers_cuda.dll"
 endif()
 set(ONNXRUNTIME_ROOT "${DENTAL_ORT_DEFAULT}" CACHE PATH "Extracted ONNX Runtime C++ distribution (GPU package required for CUDA)")
 set(DENTAL_INFERENCE_DEFAULT OFF)
-if(EXISTS "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h")
+if(ONNXRUNTIME_ROOT AND EXISTS "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h")
     set(DENTAL_INFERENCE_DEFAULT ON)
 endif()
 option(SEGMENTATION_BUILD_DENTAL_INFERENCE "Build native DentalSegmentator inference" ${DENTAL_INFERENCE_DEFAULT})
@@ -233,7 +255,7 @@ if(SEGMENTATION_BUILD_TESTS AND SEGMENTATION_BUILD_DENTAL_INFERENCE)
     add_executable(DentalJobTest Tests/DentalJobTest.cpp
         UI/Adapters/DentalInferenceJob.cpp UI/Adapters/DentalInferenceJob.hpp
         Backend/Segmentation/LabelMetaData.cpp)
-    target_link_libraries(DentalJobTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${VTK_LIBRARIES})
+    target_link_libraries(DentalJobTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})
     target_include_directories(DentalJobTest PRIVATE ${Boost_INCLUDE_DIR})
     add_dependencies(DentalJobTest DentalInference)
 endif()

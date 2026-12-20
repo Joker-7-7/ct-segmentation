@@ -547,7 +547,11 @@ namespace
                 );
             }
         }
+#ifdef Q_OS_WIN
         const auto modelPath = (directory + "/dental.onnx").toStdWString();
+#else
+        const auto modelPath = (directory + "/dental.onnx").toStdString();
+#endif
         Ort::Session session(environment, modelPath.c_str(), options);
         ValidateSession(session);
         const auto gaussian = LoadGaussian(directory);

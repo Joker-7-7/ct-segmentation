@@ -1,0 +1,66 @@
+name: macOS Apple Silicon
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'codex/macos-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies on the runner
+        run: |
+          test "$(uname -m)" = arm64
+          brew install --only-bottle ninja itk vtk boost qtbase qtdeclarative qtsvg eigen utf8cpp
+
+      - name: Build vtk-dicom and prepare native inference
+        run: bash Tools/ci/macos-deps.sh "$RUNNER_TEMP/ct-sdk" 2>&1 | tee out-deps.log
+
+      - name: Configure Release
+        run: |
+          sdk="$RUNNER_TEMP/ct-sdk"
+          cmake -S . -B out/ci -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$sdk" \
+            -DSEGMENTATION_BUILD_TESTS=ON -DSEGMENTATION_BUILD_DENTAL_INFERENCE=ON \
+            -DONNXRUNTIME_ROOT="$sdk/ort" -DTOOTHSEG_SOURCE_DIR="$sdk/ToothSeg" \
+            2>&1 | tee out-configure.log
+
+      - name: Build
+        run: cmake --build out/ci -- -k 0 2>&1 | tee out-build.log
+
+      - name: Run CTest
+        run: ctest --test-dir out/ci --output-on-failure --no-tests=error --timeout 120 2>&1 | tee out-test.log
+
+      - name: Summarize failure
+        if: failure()
+        run: |
+          for log in out-*.log; do
+            test -f "$log" || continue
+            if grep -Eq 'error:|CMake Error|Undefined symbols|FAILED:|Test Failed' "$log"; then
+              grep -E -A 8 'error:|CMake Error|Undefined symbols|Test Failed' "$log" | cut -c1-350 | awk 'NR<=75 {print "::error::" $0}' || true
+            fi
+            tail -12 "$log" | cut -c1-350 | sed 's/^/::error::/'
+          done
