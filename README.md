@@ -16,11 +16,11 @@ The DICOM viewer and manual labeling work without model files. **Segment whole C
 
 ### macOS 26 on Apple Silicon
 
-1. Open [GitHub Actions](https://github.com/Joker-7-7/ct-segmentation/actions) while signed in. Choose a successful **macOS Apple Silicon** run and download `ct-segmentation-macos-arm64.zip` from **Artifacts**.
+1. Open [CI in GitHub Actions](https://github.com/Joker-7-7/ct-segmentation/actions/workflows/ci.yml) while signed in. Choose a successful run and download `ct-segmentation-macos-arm64.zip` from **Artifacts**.
 2. Extract the archive and move `Segmentation.app` to Applications. Open it from Finder. The build is ad-hoc signed and has no Apple notarization. If macOS blocks launch, review [Apple’s guidance for opening an app from an unidentified developer](https://support.apple.com/guide/mac-help/mh40616/mac).
 3. Choose **Open** to load a DICOM study. The viewer, label editor and NIfTI mask importer work offline. The bundle contains Qt, VTK, ITK and the CPU inference executable. These features require no separate Homebrew installation or Python environment.
 
-The [macOS workflow](.github/workflows/macos.yml) builds on an arm64 GitHub runner. It runs CTest, packages the app with its frameworks and plugins, then downloads and checks the archive on a second runner. The viewer test opens a synthetic 550 × 550 × 450 DICOM series, scrolls through all three views and checks the slice pixels and rendered gradients. CI uses no patient data or model weights. Artifacts expire after 14 days.
+The [macOS build](.github/workflows/test.yml) runs on an arm64 GitHub runner. A second runner checks the archived app's signature and architecture before running the viewer test.
 
 #### Optional macOS models
 
@@ -36,11 +36,11 @@ Whole-CT inference runs on CPU without Python. ToothSeg and EndoPlanner addition
 
 ### Windows x64
 
-1. Open [Windows x64 in GitHub Actions](https://github.com/Joker-7-7/ct-segmentation/actions/workflows/windows.yml) while signed in. Choose a successful run and download `ct-segmentation-windows-x64.zip` from **Artifacts**.
+1. Open [CI in GitHub Actions](https://github.com/Joker-7-7/ct-segmentation/actions/workflows/ci.yml) while signed in. Choose a successful run and download `ct-segmentation-windows-x64.zip` from **Artifacts**.
 2. Extract the entire archive and run `Segmentation.exe`. If the Microsoft Visual C++ runtime is missing, run the included `vc_redist.x64.exe` first.
 3. Choose **Open** to load a DICOM study. The archive includes the CPU inference executable. Model weights are separate.
 
-The [Windows workflow](.github/workflows/windows.yml) caches the installed Qt, Boost, VTK with vtk-dicom, ITK, ONNX Runtime and ToothSeg files. Changes to the Qt version or [SDK setup script](Tools/ci/windows-deps.ps1) invalidate the cache. After CTest, a second runner downloads the ZIP and tests the viewer on a synthetic CT series. Its Python and software OpenGL dependencies use a separate cache. Artifacts expire after 14 days.
+The [Windows build](.github/workflows/test.yml) caches the installed Qt, Boost, VTK with vtk-dicom, ITK, ONNX Runtime and ToothSeg files. Changes to the Qt version or [SDK setup script](Tools/ci/windows-deps.ps1) invalidate the cache. Python and software OpenGL dependencies for the viewer test use a separate cache.
 
 #### Building from source
 
@@ -161,6 +161,12 @@ Building the `Segmentation` target copies the runtime DLLs beside the executable
 ## Data
 
 DICOM scans and model weights are not included. To use the application, provide your own DICOM file or scan series. The application is not intended for clinical use.
+
+## CI and releases
+
+The [CI workflow](.github/workflows/ci.yml) pins one commit for both platforms. Windows x64 and macOS arm64 build in parallel, run CTest and upload ZIPs for 14 days. The [approve matrix](.github/workflows/publish.yml) downloads each ZIP on a fresh runner. It checks the workers and opens a synthetic 550 × 550 × 450 DICOM series, scrolls through all three views and checks slice pixels and rendered gradients. CI uses no patient data or model weights.
+
+To publish an existing tag, open **Actions → CI → Run workflow**, select `main`, enter the tag in `vX.Y.Z` format and check **Publish both verified archives**. Leave the checkbox clear for a test run. The tagged commit must contain the build and test scripts for both platforms. After both archives pass, CI checks that the tag still points to the tested commit and publishes the ZIPs and `SHA256SUMS`. Pushes and pull requests never publish a release.
 
 ## Tests
 

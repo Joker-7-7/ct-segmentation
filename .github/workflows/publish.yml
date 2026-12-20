@@ -1,0 +1,117 @@
+name: Publish
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+      release_tag:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  approve:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2022
+          - platform: macos-arm64
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ct-segmentation-${{ matrix.platform }}.zip
+          skip-decompress: true
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
+
+      - name: Restore smoke test dependencies
+        if: runner.os == 'Windows'
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ct-test
+          key: windows-2022-x64-py312-${{ hashFiles('Tools/ci/windows-test-deps.ps1') }}
+
+      - name: Install pydicom and software OpenGL
+        if: runner.os == 'Windows' && steps.tools.outputs.cache-hit != 'true'
+        run: ./Tools/ci/windows-test-deps.ps1 -Root "$env:RUNNER_TEMP/ct-test"
+
+      - name: Test the Windows archive
+        if: runner.os == 'Windows'
+        env:
+          PYTHONPATH: ${{ runner.temp }}/ct-test/python
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $destination = "$env:RUNNER_TEMP/CT Viewer"
+          Expand-Archive -LiteralPath ct-segmentation-windows-x64.zip -DestinationPath $destination
+          # Qt and VTK must load the same OpenGL driver on the GPU-less runner.
+          Copy-Item "$env:RUNNER_TEMP/ct-test/*.dll" $destination
+          python -X utf8 -B Tests/CheckWindowsBundle.py "$destination"
+
+      - name: Test the macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          destination="$RUNNER_TEMP/CT Viewer"
+          ditto -x -k ct-segmentation-macos-arm64.zip "$destination"
+          app="$destination/Segmentation.app"
+          codesign --verify --deep --strict "$app"
+          lipo "$app/Contents/MacOS/Segmentation" -verify_arch arm64
+          python3 -m venv "$RUNNER_TEMP/test"
+          "$RUNNER_TEMP/test/bin/python" -m pip install pydicom==3.0.1
+          "$RUNNER_TEMP/test/bin/python" -B Tests/CheckMacBundle.py "$app" 2>&1 | tee smoke.log
+
+      - name: Report viewer diagnostics
+        if: failure() && runner.os == 'macOS'
+        run: |
+          if test -f smoke.log; then
+            tail -40 smoke.log | awk '{gsub(/%/, "%25"); text = text $0 "%0A"} END {print "::error::" text}'
+          fi
+
+  release:
+    name: Publish GitHub release
+    needs: approve
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ct-segmentation-*.zip
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publish the tested archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+          if [[ "$current" != "$REVISION" ]]; then
+            echo "::error::The release tag no longer points to the tested commit"
+            exit 1
+          fi
+          archives=(ct-segmentation-windows-x64.zip ct-segmentation-macos-arm64.zip)
+          sha256sum "${archives[@]}" > SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            "${archives[@]}" SHA256SUMS
