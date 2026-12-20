@@ -14,7 +14,29 @@ The DICOM viewer and manual labeling work without model files. **Segment whole C
 
 ## Installation
 
-1. Install CMake, a C++17 compiler, and the required libraries: Qt 6 (Core, Quick, Network), VTK, ITK, and Boost 1.85 or newer. The current build targets Windows x64.
+### macOS 26 on Apple Silicon
+
+1. Open [GitHub Actions](https://github.com/Joker-7-7/ct-segmentation/actions) while signed in. Choose a successful **macOS Apple Silicon** run and download `ct-segmentation-macos-arm64.zip` from **Artifacts**.
+2. Extract the archive and move `Segmentation.app` to Applications. Open it from Finder. The build is ad-hoc signed and has no Apple notarization. If macOS blocks launch, review [Apple’s guidance for opening an app from an unidentified developer](https://support.apple.com/guide/mac-help/mh40616/mac).
+3. Choose **Open** to load a DICOM study. The viewer, label editor and NIfTI mask importer work offline. The bundle contains Qt, VTK, ITK and the CPU inference executable. These features require no separate Homebrew installation or Python environment.
+
+The [macOS workflow](.github/workflows/macos.yml) builds on an arm64 GitHub runner. It runs CTest, packages the app with its frameworks and plugins, then downloads and checks the archive on a second runner. The viewer test opens an eight-slice synthetic DICOM series. CI uses no patient data or model weights. Artifacts expire after 14 days.
+
+#### Optional macOS models
+
+Keep user-supplied weights outside the signed app under `~/Library/Application Support/Segmentation/`.
+
+| Feature | Files relative to this directory |
+| --- | --- |
+| Segment whole CT | `dental-model/` containing the exported `dental.onnx`, `plans.json`, `dataset.json` and `gaussian.bin` |
+| Segment individual teeth | `toothseg-model/nnUNet_results/` containing the two [ToothSeg datasets](#segmenting-individual-teeth-with-toothseg) |
+| Segment root canals | `endoplanner/STU-NET-S-HM-CLS-V2_2026.pth` |
+
+Whole-CT inference runs on CPU without Python. ToothSeg and EndoPlanner additionally require a separately prepared Python environment at `ToothSeg/python/bin/python` under the same directory. The macOS app never installs Python packages or downloads weights. The ToothSeg source and worker scripts are included in the bundle. CUDA is unavailable on macOS.
+
+### Building on Windows x64
+
+1. Install CMake 3.20 or newer, a C++17 compiler, Qt 6 (Core, Quick, Network), VTK with GUISupportQt and vtk-dicom, ITK with VtkGlue, and Boost 1.85 or newer.
 2. Clone the repository and run the following commands from its root:
 
    ```powershell
@@ -28,7 +50,7 @@ Automated Windows builds and releases are paused. Run the [tests](#tests) locall
 
 ## Usage
 
-Run `out/build/x64-Release/Segmentation.exe`. Then:
+Open `Segmentation.app` on macOS or run `out/build/x64-Release/Segmentation.exe` on Windows.
 
 1. Use **Open** to choose a DICOM file or a folder containing a scan series.
 2. Select a label or use **Add label** to choose a color. Dots mark colors that already have a label. Select **Brush** or **Eraser** in the toolbar, then choose a shape and radius in the side panel.
@@ -40,7 +62,7 @@ Use **Active label** to rename, hide or delete the selection. The eye next to a 
 
 ### Automatic segmentation
 
-The optional `DentalInference.exe` runs DentalSegmentator on CPU or NVIDIA CUDA. To enable CPU inference on a fresh clone:
+The optional DentalInference process runs DentalSegmentator on CPU or, on Windows, NVIDIA CUDA. For a packaged Mac app, use the [macOS model locations](#optional-macos-models). To enable CPU inference on a fresh Windows clone, follow these steps.
 
 1. Download the [official DentalSegmentator model](https://github.com/gaudot/SlicerDentalSegmentator/releases/download/v1.0.0-alpha/Dataset111_453CT_v100.zip) and the [ONNX Runtime 1.20.1 Windows x64 CPU package](https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip). Extract both archives into `LocalAssets/dental-model/` so the directories match the layout below.
 2. Export the model once with Python 3.12:
@@ -72,7 +94,7 @@ Place the [ToothSeg source tree](https://github.com/MIC-DKFZ/ToothSeg) in `Local
 
 Download the published [ToothSeg.zip](https://zenodo.org/records/14893540) separately and extract its `ToothSeg/Dataset121_ToothFairy2_Teeth` and `ToothSeg/Dataset123_ToothFairy2fixed_teeth_spacing02_brd3px` directories into `LocalAssets/toothseg-model/nnUNet_results/`. CMake checks both `fold_5/checkpoint_final.pth` files at build time. Its `ToothSegModelFiles` target copies changed files beside the executable on every build, as with the whole-CT model. `TOOTHSEG_MODEL_DIRECTORY` can override the source directory. `LocalAssets/` is ignored by Git.
 
-To keep the jaws and mandibular canal, open **Auto-segment** and run **Segment whole CT** first, then **Segment individual teeth** on the same scan. You can also run ToothSeg directly on an open CT. The **Auto-segment** menu includes the CPU and CUDA options.
+To keep the jaws and mandibular canal, open **Auto-segment** and run **Segment whole CT** first, then **Segment individual teeth** on the same scan. You can also run ToothSeg directly on an open CT. On Windows, the **Auto-segment** menu includes the CPU and CUDA options.
 
 Select a numbered button under **Upper teeth** or **Lower teeth** to edit that class. Search by label name or class number. ToothSeg assigns classes 1–16 to the upper arch and 17–32 to the lower arch. These indices are independent of FDI numbering and can include empty labels for missing teeth.
 
@@ -80,7 +102,7 @@ If ToothSeg assigns the same class to multiple instances on one arch, the applic
 
 ToothSeg replaces grouped or individual tooth labels, derived root canal layers and their edits. It can add teeth on background voxels. All other labels, including manually added ones, keep their names, colors, visibility and voxels even where a predicted tooth overlaps them. The current mask stays intact on cancellation, failure, insufficient free colors or a result with no usable tooth voxels. Running **Segment whole CT** again replaces the entire segmentation.
 
-The application checks checkpoints beside the executable and, for a local development build, in the repository's `LocalAssets` directory. It reports a missing file instead of downloading weights. On the first run, it creates a Python environment under the application's local user data directory and installs ToothSeg dependencies. Subsequent runs reuse the environment. Internet access may be needed for those dependencies. When CUDA is selected but unavailable to PyTorch, ToothSeg reports the fallback and runs on CPU. A CUDA-enabled PyTorch installation is needed for GPU inference. Enough RAM or GPU memory is required for inference. **Cancel** stops the process and its child processes on Windows.
+The application checks checkpoints beside the executable and, for a local development build, in the repository's `LocalAssets` directory. It reports a missing file instead of downloading weights. On Windows, the first run creates a Python environment under the application's local user data directory and installs ToothSeg dependencies. Subsequent runs reuse the environment. Internet access may be needed for those dependencies. When CUDA is selected but unavailable to PyTorch, ToothSeg reports the fallback and runs on CPU. A CUDA-enabled PyTorch installation is needed for GPU inference. Enough RAM or GPU memory is required for inference. **Cancel** stops the process and its child processes on Windows.
 
 ToothSeg and EndoPlanner share a local Python process for up to two minutes between runs. This avoids reloading PyTorch for each tooth. The worker releases CT volumes, crops and masks after each request. Imported libraries, the CUDA context (if used) and verified EndoPlanner weights in CPU memory may stay resident until the worker exits. Starting whole-CT segmentation also closes the idle worker.
 
@@ -90,7 +112,7 @@ The progress display reports completed tiles separately for **1/2 Boundaries** a
 
 ### Segmenting the pulp chamber and root canals with EndoPlanner
 
-1. Download [STU-NET-S-HM-CLS-V2_2026.pth](https://github.com/ZhyBrian/SlicerEndoPlanner/releases/download/ModelWeights/STU-NET-S-HM-CLS-V2_2026.pth) into `LocalAssets/endoplanner/` before configuring CMake. The build copies the weights into `endoplanner/` beside `Segmentation.exe`. For a packaged build, place the file there directly. 
+1. Download [STU-NET-S-HM-CLS-V2_2026.pth](https://github.com/ZhyBrian/SlicerEndoPlanner/releases/download/ModelWeights/STU-NET-S-HM-CLS-V2_2026.pth) into `LocalAssets/endoplanner/` before configuring CMake. The build copies the weights into `endoplanner/` beside `Segmentation.exe`. For a packaged Windows build, place the file there directly. On macOS, use the [macOS model locations](#optional-macos-models).
 2. Choose a mode under **Auto-segment**. Both use the local ToothSeg Python environment and the same CPU/CUDA settings.
    - **Segment teeth and root canals** runs ToothSeg and then loads EndoPlanner once to process each detected class in sequence. No tooth selection is needed. The status bar reports how many masks passed the overlap check and lists skipped classes. Teeth with rejected or empty predictions remain available. On success the new teeth and canal layers replace previous ones, including edits. Cancellation or an inference error leaves the previous segmentation intact.
    - **Segment root canals** processes one selected numbered tooth after a ToothSeg run or mask import. Repeating this command replaces only that tooth's canal mask and preserves the layer's name, color and visibility.

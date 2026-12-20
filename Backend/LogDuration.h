@@ -30,5 +30,5 @@ private:
     std::string message;
     steady_clock::time_point start;
     std::string name = "log.txt";
-    fstream file;
+    std::fstream file;
 };

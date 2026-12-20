@@ -1,0 +1,126 @@
+name: macOS Apple Silicon
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'codex/macos-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/out/ccache
+      CCACHE_MAXSIZE: 400M
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies on the runner
+        run: |
+          test "$(uname -m)" = arm64
+          brew install ninja ccache itk vtk boost qtbase qtdeclarative qtsvg eigen utf8cpp 2>&1 | tee out-brew.log
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ github.workspace }}/out/ccache
+          key: macos-26-arm64-${{ github.sha }}
+          restore-keys: macos-26-arm64-
+
+      - name: Build vtk-dicom and prepare native inference
+        run: bash Tools/ci/macos-deps.sh "$RUNNER_TEMP/ct-sdk" 2>&1 | tee out-deps.log
+
+      - name: Configure Release
+        run: |
+          sdk="$RUNNER_TEMP/ct-sdk"
+          cmake -S . -B out/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.10 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)" \
+            -DCMAKE_PREFIX_PATH="$sdk" \
+            -DSEGMENTATION_BUILD_TESTS=ON -DSEGMENTATION_BUILD_DENTAL_INFERENCE=ON \
+            -DONNXRUNTIME_ROOT="$sdk/ort" -DTOOTHSEG_SOURCE_DIR="$sdk/ToothSeg" \
+            2>&1 | tee out-configure.log
+
+      - name: Build
+        run: cmake --build out/ci -- -k 0 2>&1 | tee out-build.log
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ github.workspace }}/out/ccache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Run CTest
+        run: ctest --test-dir out/ci --output-on-failure --no-tests=error --timeout 120 2>&1 | tee out-test.log
+
+      - name: Package standalone app
+        run: bash Tools/ci/package-macos.sh "$RUNNER_TEMP/ct-sdk" 2>&1 | tee out-package.log
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: out/dist/ct-segmentation-macos-arm64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summarize failure
+        if: failure()
+        run: |
+          log=$(ls -t out-*.log | head -1)
+          {
+            grep -E 'error:|fatal error:|Undefined symbols|ERROR:|Test Failed' "$log" | sort -u | head -35 || true
+            grep -E -A 8 'CMake Error|Undefined symbols' "$log" || true
+            grep -E 'clang\+\+.* -c ' "$log" | head -1 | tr ' ' '\n' | grep -E '^[-/].*(include|sdk)' || true
+            tail -18 "$log"
+          } | cut -c1-350 | awk 'NR <= 90 {gsub(/%/, "%25"); text = text $0 "%0A"} END {print "::error::" text}'
+
+  verify:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ct-segmentation-macos-arm64.zip
+          skip-decompress: true
+
+      - name: Test the downloaded bundle on a fresh runner
+        shell: bash
+        run: |
+          destination="$RUNNER_TEMP/CT Viewer"
+          ditto -x -k ct-segmentation-macos-arm64.zip "$destination"
+          app="$destination/Segmentation.app"
+          codesign --verify --deep --strict "$app"
+          lipo "$app/Contents/MacOS/Segmentation" -verify_arch arm64
+          python3 -m venv "$RUNNER_TEMP/test"
+          "$RUNNER_TEMP/test/bin/python" -m pip install pydicom==3.0.1
+          "$RUNNER_TEMP/test/bin/python" -B Tests/CheckMacBundle.py "$app" 2>&1 | tee smoke.log
+
+      - name: Report viewer diagnostics
+        if: failure()
+        run: |
+          if test -f smoke.log; then
+            tail -40 smoke.log | awk '{gsub(/%/, "%25"); text = text $0 "%0A"} END {print "::error::" text}'
+          fi

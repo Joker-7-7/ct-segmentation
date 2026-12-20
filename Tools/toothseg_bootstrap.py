@@ -21,15 +21,21 @@ CHECKPOINTS = (
 PULP_CHECKPOINT = "STU-NET-S-HM-CLS-V2_2026.pth"
 
 
+def model_roots(source):
+    yield source.parent
+    if sys.platform == "darwin" and "SEGMENTATION_MODEL_DIR" in os.environ:
+        yield Path(os.environ["SEGMENTATION_MODEL_DIR"])
+    else:
+        for parent in list(source.parents)[:4]:
+            yield parent / "LocalAssets"
+
+
 def find_pulp_checkpoint(source):
-    deployed = source.parent / "endoplanner" / PULP_CHECKPOINT
-    if deployed.is_file():
-        return deployed
-    for parent in list(source.parents)[:4]:
-        local = parent / "LocalAssets" / "endoplanner" / PULP_CHECKPOINT
-        if local.is_file():
-            return local
-    raise RuntimeError(f"Missing EndoPlanner checkpoint: {deployed}. See README for setup.")
+    for root in model_roots(source):
+        checkpoint = root / "endoplanner" / PULP_CHECKPOINT
+        if checkpoint.is_file():
+            return checkpoint
+    raise RuntimeError(f"Missing EndoPlanner checkpoint: {checkpoint}. See README for setup.")
 
 
 def missing_checkpoints(results):
@@ -43,15 +49,12 @@ def missing_checkpoints(results):
 def find_checkpoints(source):
     if not (source / "toothseg/datasets/toothfairy2/fdi_pair_distrs.json").is_file():
         raise RuntimeError(f"Missing ToothSeg source or tooth distributions in {source}")
-    deployed = source.parent / "toothseg-model" / "nnUNet_results"
-    if not missing_checkpoints(deployed):
-        return deployed
-    for parent in list(source.parents)[:4]:
-        local = parent / "LocalAssets" / "toothseg-model" / "nnUNet_results"
-        if not missing_checkpoints(local):
-            return local
-    raise RuntimeError(f"Missing ToothSeg checkpoint: {missing_checkpoints(deployed)[0]}; "
-                       "also checked LocalAssets")
+    for root in model_roots(source):
+        results = root / "toothseg-model" / "nnUNet_results"
+        missing = missing_checkpoints(results)
+        if not missing:
+            return results
+    raise RuntimeError(f"Missing ToothSeg checkpoint: {missing[0]}. See README for setup.")
 
 
 def prepare_python(cache, source):
@@ -59,6 +62,11 @@ def prepare_python(cache, source):
         raise RuntimeError("ToothSeg requires Python 3.9 or newer")
     environment = cache / "python"
     python = environment / "Scripts" / "python.exe" if os.name == "nt" else environment / "bin" / "python"
+    if sys.platform == "darwin":
+        # Never clear a user-managed environment or run pip against a signed app bundle.
+        if not python.is_file():
+            raise RuntimeError(f"Missing optional ToothSeg Python environment: {python}")
+        return python
     marker = environment / "toothseg-ready-v1"
     if marker.is_file() and python.is_file():
         return python
@@ -95,6 +103,9 @@ def main():
         parser.error("input and output are required for a single prediction")
     try:
         source = args.source.resolve()
+        cache = args.cache.resolve()
+        if sys.platform == "darwin":
+            os.environ["SEGMENTATION_MODEL_DIR"] = str(cache.parent)
         name = "EndoPlanner" if args.pulp else "ToothSeg"
         script = "pulp_inference.py" if args.pulp else "toothseg_inference.py"
         infer = source / "scripts" / ("toothseg_worker.py" if args.serve else script)
@@ -108,7 +119,6 @@ def main():
             arguments.extend(["--nnunet-results", str(models)])
             if args.with_pulp:
                 arguments.extend(["--pulp-checkpoint", str(find_pulp_checkpoint(source))])
-        cache = args.cache.resolve()
         cache.mkdir(parents=True, exist_ok=True)
         python = prepare_python(cache, source)
         progress("Starting segmentation worker..." if args.serve else f"Loading {name} and PyTorch...")
@@ -118,6 +128,9 @@ def main():
         if not args.pulp and not args.serve:
             env["nnUNet_results"] = str(models)
         env["nnUNet_compile"] = "F"
+        if os.name == "posix":
+            # Keep QProcess attached to the inference process when the user cancels.
+            os.execve(python, [str(python), "-B", "-u", str(infer), *arguments], env)
         subprocess.run(
             [str(python), "-u", str(infer), *arguments],
             env=env, stdin=sys.stdin if args.serve else None,

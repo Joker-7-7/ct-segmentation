@@ -12,11 +12,17 @@
 
 #include <QVTKRenderWindowAdapter.h>
 
+#ifdef SEGMENTATION_BUILD_TESTS
+#include "Tests/ViewerSmokeTest.hpp"
+#endif
+
+#ifdef Q_OS_WIN
 extern "C"
 {
-    _declspec(dllexport) int NvOptimusEnablement = 1;
-    _declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+    __declspec(dllexport) int NvOptimusEnablement = 1;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
+#endif
 
 using namespace Dicom::Viewer::Slicer;
 
@@ -38,7 +44,7 @@ int main(int argc, char* argv[])
     qmlRegisterType<UI::Adapters::SegmentationAdapter>("Vtk", 1, 0, "SegmentationAdapter");
 
     QQmlApplicationEngine engine;
-    const QUrl url(u"qrc:/Gui/Main.qml"_qs);
+    const QUrl url(QStringLiteral("qrc:/Gui/Main.qml"));
     QObject::connect(
         &engine,
         &QQmlApplicationEngine::objectCreated,
@@ -52,6 +58,13 @@ int main(int argc, char* argv[])
         Qt::QueuedConnection
     );
     engine.load(url);
+#ifdef SEGMENTATION_BUILD_TESTS
+    const auto args = app.arguments();
+    if (args.size() == 3 && args[1] == "--smoke-test" && !engine.rootObjects().isEmpty())
+    {
+        runViewerSmokeTest(engine.rootObjects().first(), args[2]);
+    }
+#endif
 
     return app.exec();
 }

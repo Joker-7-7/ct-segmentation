@@ -1,9 +1,9 @@
 #ifndef SCENE_VTK_DATA_HPP
 #define SCENE_VTK_DATA_HPP
 
-#include "Backend//DicomRenderModule/SceneInteractionParameters/Representation.hpp"
+#include "Backend/DicomRenderModule/SceneInteractionParameters/Representation.hpp"
 
-#include <QString.h>
+#include <QString>
 
 #include <vtkObject.h>
 #include <vtkObjectFactory.h>
@@ -14,7 +14,7 @@
 #include <memory>
 #include <vtkImageReader2.h>
 #include <vtkDICOMReader.h>
-#include <vtkrenderWindowInteractor.h>
+#include <vtkRenderWindowInteractor.h>
 #include <vtkRenderWindow.h>
 
 #include <itkGDCMImageIO.h>

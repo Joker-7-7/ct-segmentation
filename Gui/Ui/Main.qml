@@ -275,8 +275,8 @@ ApplicationWindow {
             AppButton {
                 text: bar.deviceName
                 symbol: "cpu"
-                hint: qsTr("Switch between CPU and RTX (CUDA)")
-                enabled: !adapter.busy
+                hint: bar.supportsCuda ? qsTr("Switch between CPU and RTX (CUDA)") : ""
+                enabled: bar.supportsCuda && !adapter.busy
                 onClicked: bar.useGpu = !bar.useGpu
             }
         }
@@ -324,10 +324,13 @@ ApplicationWindow {
         acceptText: qsTr("Import mask")
         onAccepted: adapter.ImportToothSegMask(toothMaskFile.selectedFile.toString())
     }
+    readonly property string pythonNotice: Qt.platform.os === "osx"
+        ? qsTr("Requires the optional ToothSeg Python environment and model weights.")
+        : qsTr("The first run may install Python dependencies.")
     NoticeDialog {
         id: toothSegDialog
         title: qsTr("Segment individual teeth")
-        message: qsTr("Run ToothSeg on %1? This replaces tooth labels, root canal layers and their edits. Other labels keep their voxels. The first run may install Python dependencies.").arg(bar.deviceName)
+        message: qsTr("Run ToothSeg on %1? This replaces tooth labels, root canal layers and their edits. Other labels keep their voxels.").arg(bar.deviceName) + " " + root.pythonNotice
         acceptText: qsTr("Segment teeth")
         onAccepted: adapter.RunToothSeg(bar.device)
     }

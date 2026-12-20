@@ -14,6 +14,35 @@
 #include <set>
 #include <stdexcept>
 
+namespace
+{
+    QDir applicationResources()
+    {
+        const QDir application(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_MACOS
+        if (application.path().endsWith("/Contents/MacOS"))
+        {
+            return QDir(QDir::cleanPath(application.filePath("../Resources")));
+        }
+#endif
+        return application;
+    }
+
+    QString dentalModelDirectory()
+    {
+        const QString bundled = applicationResources().filePath("dental-model");
+#ifdef Q_OS_MACOS
+        // Model weights are optional and can be added without modifying the signed bundle.
+        if (!QFileInfo::exists(QDir(bundled).filePath("dental.onnx")))
+        {
+            return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+                .filePath("dental-model");
+        }
+#endif
+        return bundled;
+    }
+}
+
 DentalInferenceJob::DentalInferenceJob(QObject* parent) :
     QObject(parent)
 {
@@ -203,16 +232,24 @@ void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, 
     source_ = snapshot;
     try
     {
-        const QString program = QCoreApplication::applicationDirPath() + "/DentalInference.exe";
+        QString program = QCoreApplication::applicationDirPath() + "/DentalInference";
+#ifdef Q_OS_WIN
+        program += ".exe";
+#endif
         if (modelDirectory.isEmpty())
         {
-            modelDirectory = QDir(QCoreApplication::applicationDirPath()).filePath("dental-model");
+            modelDirectory = dentalModelDirectory();
         }
-        if (snapshot == nullptr || QFileInfo::exists(program) == false)
+        if (snapshot == nullptr)
+        {
+            finish({}, "No CT volume is available.");
+            return;
+        }
+        if (!QFileInfo(program).isExecutable())
         {
             finish(
                 {},
-                "DentalInference.exe is missing. Build with SEGMENTATION_BUILD_DENTAL_INFERENCE=ON."
+                "DentalInference is missing. Build with SEGMENTATION_BUILD_DENTAL_INFERENCE=ON."
             );
             return;
         }
@@ -308,18 +345,31 @@ void DentalInferenceJob::startPython(
     processError_.clear();
     try
     {
-        const QDir application(QCoreApplication::applicationDirPath());
-        const QString sourceDirectory = application.filePath("toothseg-source");
+        const QString sourceDirectory = applicationResources().filePath("toothseg-source");
         const QString script = QDir(sourceDirectory).filePath("scripts/toothseg_bootstrap.py");
-        QString python = QStandardPaths::findExecutable("python");
-        const bool launcher = python.isEmpty();
-        if (python.isEmpty())
-        {
-            python = QStandardPaths::findExecutable("py");
-        }
         const QString appData =
             QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         const QString cache = QDir(appData).filePath("ToothSeg");
+        QStringList arguments;
+#ifdef Q_OS_WIN
+        QString python = QStandardPaths::findExecutable("python");
+        if (python.isEmpty())
+        {
+            python = QStandardPaths::findExecutable("py");
+            arguments << "-3";
+        }
+#elif defined(Q_OS_MACOS)
+        // Finder has a minimal PATH. Only run an explicitly provisioned environment.
+        const QString python = QDir(cache).filePath("python/bin/python");
+        if (!QFileInfo(python).isExecutable())
+        {
+            finish({}, QString("ToothSeg needs an optional Python environment at %1. See README.")
+                           .arg(python));
+            return;
+        }
+#else
+        const QString python = QStandardPaths::findExecutable("python3");
+#endif
         if (snapshot == nullptr || python.isEmpty() || QFileInfo::exists(script) == false ||
             appData.isEmpty())
         {
@@ -338,12 +388,7 @@ void DentalInferenceJob::startPython(
         source_->CopyInformation(snapshot);
         source_->SetRegions(snapshot->GetLargestPossibleRegion());
         const QString input = directory_->filePath("input.nii");
-        QStringList arguments;
-        if (launcher)
-        {
-            arguments << "-3";
-        }
-        arguments << "-u" << script << "--serve" << "--source" << sourceDirectory << "--cache"
+        arguments << "-B" << "-u" << script << "--serve" << "--source" << sourceDirectory << "--cache"
                   << cache;
         const auto mode = isPulp() ? "pulp" : (kind == Kind::TeethAndPulp ? "combined" : "teeth");
         const QJsonObject request{ { "directory", directory_->path() },
