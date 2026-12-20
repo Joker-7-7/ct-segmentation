@@ -12,6 +12,10 @@
 
 #include <QVTKRenderWindowAdapter.h>
 
+#ifdef SEGMENTATION_BUILD_TESTS
+#include "Tests/ViewerSmokeTest.hpp"
+#endif
+
 #ifdef Q_OS_WIN
 extern "C"
 {
@@ -54,6 +58,13 @@ int main(int argc, char* argv[])
         Qt::QueuedConnection
     );
     engine.load(url);
+#ifdef SEGMENTATION_BUILD_TESTS
+    const auto args = app.arguments();
+    if (args.size() == 3 && args[1] == "--smoke-test" && !engine.rootObjects().isEmpty())
+    {
+        runViewerSmokeTest(engine.rootObjects().first(), args[2]);
+    }
+#endif
 
     return app.exec();
 }

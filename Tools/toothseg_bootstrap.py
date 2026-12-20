@@ -103,6 +103,9 @@ def main():
         parser.error("input and output are required for a single prediction")
     try:
         source = args.source.resolve()
+        cache = args.cache.resolve()
+        if sys.platform == "darwin":
+            os.environ["SEGMENTATION_MODEL_DIR"] = str(cache.parent)
         name = "EndoPlanner" if args.pulp else "ToothSeg"
         script = "pulp_inference.py" if args.pulp else "toothseg_inference.py"
         infer = source / "scripts" / ("toothseg_worker.py" if args.serve else script)
@@ -116,9 +119,6 @@ def main():
             arguments.extend(["--nnunet-results", str(models)])
             if args.with_pulp:
                 arguments.extend(["--pulp-checkpoint", str(find_pulp_checkpoint(source))])
-        cache = args.cache.resolve()
-        if sys.platform == "darwin":
-            os.environ["SEGMENTATION_MODEL_DIR"] = str(cache.parent)
         cache.mkdir(parents=True, exist_ok=True)
         python = prepare_python(cache, source)
         progress("Starting segmentation worker..." if args.serve else f"Loading {name} and PyTorch...")

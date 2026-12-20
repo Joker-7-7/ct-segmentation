@@ -35,6 +35,11 @@ find_package(ITK REQUIRED COMPONENTS
     ITKDistanceMap ITKImageGradient ITKImageGrid ITKImageIntensity ITKImageStatistics
     ITKThresholding ITKWatersheds
 )
+if(APPLE)
+    # Homebrew ITK exports its build SDK's C headers. Let AppleClang search
+    # the active SDK after the libc++ wrappers, even if the SDK paths differ.
+    list(FILTER ITK_INCLUDE_DIRS EXCLUDE REGEX "/MacOSX[^/]*[.]sdk/usr/include/?$")
+endif()
 include(${ITK_USE_FILE})
 
 set(Sources "")
@@ -136,6 +141,7 @@ vtk_module_autoinit(
 option(SEGMENTATION_BUILD_TESTS "Build label-system regression tests" OFF)
 if(SEGMENTATION_BUILD_TESTS)
     enable_testing()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE SEGMENTATION_BUILD_TESTS)
     add_executable(SegmentationLabelsTest
         Tests/LabelsTest.cpp
         Backend/Overlay/PaintbrushInteractorStyle.cpp
