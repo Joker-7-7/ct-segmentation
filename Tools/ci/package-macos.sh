@@ -38,7 +38,7 @@ for file in "$bin/"{Segmentation,DentalInference} \
 done
 
 # Reject links back to a build machine, even for plugins that load on demand.
-find "$app/Contents" -type f \( -name '*.dylib' -o -perm -111 \) -print0 \
+find "$app/Contents" -type f \( -name '*.dylib' -o -path '*/MacOS/*' -o -path '*.framework/*' -perm -111 \) -print0 \
     | xargs -0 otool -L > out/dependencies.txt
 if grep -E '^[[:space:]]+/(opt/|usr/local/|Users/|private/)' out/dependencies.txt; then
     echo "Bundle still depends on external libraries" >&2

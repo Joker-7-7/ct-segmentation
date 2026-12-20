@@ -21,7 +21,7 @@ find_package(Qt6 REQUIRED COMPONENTS
 find_package(Boost 1.85.0 REQUIRED)
 find_package(VTK REQUIRED COMPONENTS
     CommonComputationalGeometry GUISupportQt InteractionImage InteractionStyle
-    InteractionWidgets IOImage ImagingSources ImagingStencil ImagingGeneral
+    InteractionWidgets IOImage ImagingColor ImagingSources ImagingStencil ImagingGeneral
     RenderingAnnotation RenderingFreeType RenderingImage RenderingOpenGL2
     RenderingVolumeOpenGL2
 )
