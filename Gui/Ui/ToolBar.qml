@@ -10,6 +10,7 @@ Rectangle {
     required property Vtk.SegmentationAdapter segmentation
     property bool largeModel: false
     property int expanded: -1
+    readonly property bool supportsCuda: Qt.platform.os !== "osx"
     property bool useGpu: false
     readonly property string device: useGpu ? "cuda" : "cpu"
     readonly property string deviceName: useGpu ? "RTX (CUDA)" : "CPU"
@@ -160,8 +161,9 @@ Rectangle {
                     enabled: (root.segmentation.labels.activeItem.toothClass ?? 0) > 0
                     onTriggered: root.segmentPulp()
                 }
-                Controls.MenuSeparator {}
+                Controls.MenuSeparator { visible: root.supportsCuda }
                 Controls.MenuItem {
+                    visible: root.supportsCuda
                     text: "CPU"
                     checkable: true
                     autoExclusive: true
@@ -169,6 +171,7 @@ Rectangle {
                     onTriggered: root.useGpu = false
                 }
                 Controls.MenuItem {
+                    visible: root.supportsCuda
                     text: "RTX (CUDA)"
                     checkable: true
                     autoExclusive: true

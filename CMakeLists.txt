@@ -53,7 +53,9 @@ file(GLOB_RECURSE ui_sources UI/*.cpp)
 list(APPEND Sources ${ui_sources})
 
 file (GLOB         QtResources *.qrc)
-file (COPY ${CMAKE_CURRENT_SOURCE_DIR}/Gui/Assets DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+if(NOT APPLE)
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/Gui/Assets" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 
 add_executable(${PROJECT_NAME} WIN32 MACOSX_BUNDLE ${Sources} ${QtResources} ${Headers})
 if(APPLE)
@@ -62,12 +64,15 @@ if(APPLE)
         MACOSX_BUNDLE_BUNDLE_NAME "CT Segmentation"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     )
+    set(SEGMENTATION_RESOURCES "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}>/Resources")
+else()
+    set(SEGMENTATION_RESOURCES "$<TARGET_FILE_DIR:${PROJECT_NAME}>")
 endif()
 
 set(TOOTHSEG_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/toothseg-source" CACHE PATH "Local ToothSeg source tree")
 set(TOOTHSEG_MODEL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/toothseg-model/nnUNet_results" CACHE PATH "Extracted ToothSeg checkpoints")
 if(EXISTS "${TOOTHSEG_SOURCE_DIR}/toothseg/datasets/toothfairy2/fdi_pair_distrs.json")
-    set(TOOTHSEG_DEPLOY_DIR "$<TARGET_FILE_DIR:${PROJECT_NAME}>/toothseg-source")
+    set(TOOTHSEG_DEPLOY_DIR "${SEGMENTATION_RESOURCES}/toothseg-source")
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${TOOTHSEG_SOURCE_DIR}/toothseg" "${TOOTHSEG_DEPLOY_DIR}/toothseg"
@@ -84,15 +89,9 @@ else()
     message(WARNING "ToothSeg source not found at ${TOOTHSEG_SOURCE_DIR}; individual-tooth inference will be unavailable")
 endif()
 
-if(CMAKE_CONFIGURATION_TYPES)
-    set(ENDOPLANNER_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/endoplanner")
-    set(TOOTHSEG_MODEL_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/toothseg-model/nnUNet_results")
-    set(TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/toothseg-source/scripts")
-else()
-    set(ENDOPLANNER_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/endoplanner")
-    set(TOOTHSEG_MODEL_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/toothseg-model/nnUNet_results")
-    set(TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/toothseg-source/scripts")
-endif()
+set(ENDOPLANNER_DEPLOY_DIRECTORY "${SEGMENTATION_RESOURCES}/endoplanner")
+set(TOOTHSEG_MODEL_DEPLOY_DIRECTORY "${SEGMENTATION_RESOURCES}/toothseg-model/nnUNet_results")
+set(TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY "${SEGMENTATION_RESOURCES}/toothseg-source/scripts")
 add_custom_target(ToothSegModelFiles ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${TOOTHSEG_SCRIPT_DEPLOY_DIRECTORY}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -195,6 +194,14 @@ if(SEGMENTATION_BUILD_DENTAL_INFERENCE)
     find_library(ONNXRUNTIME_LIBRARY onnxruntime HINTS "${ONNXRUNTIME_ROOT}/lib" REQUIRED)
     add_executable(DentalInference Inference/Main.cpp Inference/Volume.cpp)
     add_dependencies(${PROJECT_NAME} DentalInference)
+    if(APPLE)
+        add_custom_target(DentalWorkerBundle
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:DentalInference>" "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+            VERBATIM)
+        add_dependencies(${PROJECT_NAME} DentalWorkerBundle)
+    endif()
     set(DENTAL_MODEL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LocalAssets/dental-model/exported" CACHE PATH "Exported dental ONNX model directory")
     set(DENTAL_MODEL_SOURCE_DIRECTORY "${DENTAL_MODEL_DIRECTORY}")
     if(NOT DENTAL_MODEL_SOURCE_DIRECTORY)
@@ -202,13 +209,13 @@ if(SEGMENTATION_BUILD_DENTAL_INFERENCE)
     endif()
     if(EXISTS "${DENTAL_MODEL_SOURCE_DIRECTORY}/dental.onnx")
         add_custom_target(DentalModelFiles ALL
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:DentalInference>/dental-model"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${SEGMENTATION_RESOURCES}/dental-model"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/dental.onnx"
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/plans.json"
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/dataset.json"
                 "${DENTAL_MODEL_SOURCE_DIRECTORY}/gaussian.bin"
-                "$<TARGET_FILE_DIR:DentalInference>/dental-model"
+                "${SEGMENTATION_RESOURCES}/dental-model"
             COMMENT "Copying dental model next to Segmentation"
             VERBATIM)
         add_dependencies(${PROJECT_NAME} DentalModelFiles)

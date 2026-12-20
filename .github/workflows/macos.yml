@@ -20,6 +20,9 @@ jobs:
     timeout-minutes: 45
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 3
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/out/ccache
+      CCACHE_MAXSIZE: 400M
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       HOMEBREW_NO_ENV_HINTS: 1
@@ -34,7 +37,14 @@ jobs:
       - name: Install build dependencies on the runner
         run: |
           test "$(uname -m)" = arm64
-          brew install ninja itk vtk boost qtbase qtdeclarative qtsvg eigen utf8cpp 2>&1 | tee out-brew.log
+          brew install ninja ccache itk vtk boost qtbase qtdeclarative qtsvg eigen utf8cpp 2>&1 | tee out-brew.log
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ github.workspace }}/out/ccache
+          key: macos-26-arm64-${{ github.sha }}
+          restore-keys: macos-26-arm64-
 
       - name: Build vtk-dicom and prepare native inference
         run: bash Tools/ci/macos-deps.sh "$RUNNER_TEMP/ct-sdk" 2>&1 | tee out-deps.log
@@ -42,7 +52,7 @@ jobs:
       - name: Configure Release
         run: |
           sdk="$RUNNER_TEMP/ct-sdk"
-          cmake -S . -B out/ci -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B out/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.10 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$sdk" \
             -DSEGMENTATION_BUILD_TESTS=ON -DSEGMENTATION_BUILD_DENTAL_INFERENCE=ON \
             -DONNXRUNTIME_ROOT="$sdk/ort" -DTOOTHSEG_SOURCE_DIR="$sdk/ToothSeg" \
@@ -50,6 +60,12 @@ jobs:
 
       - name: Build
         run: cmake --build out/ci -- -k 0 2>&1 | tee out-build.log
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ github.workspace }}/out/ccache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Run CTest
         run: ctest --test-dir out/ci --output-on-failure --no-tests=error --timeout 120 2>&1 | tee out-test.log

@@ -19,9 +19,9 @@ extract https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxr
 extract https://github.com/MIC-DKFZ/ToothSeg/archive/b29d1017fa124f89645fa56f98649e3f3f43bdb0.tar.gz \
     0ae3fdf38f96ca4cb699ca6ddcd20ee12818dc4becbc4f68f8345f99d04b7184 "$sdk/ToothSeg"
 
-# Homebrew's VTK contains GUISupportQt but ships without the remote DICOM module.
-extract https://github.com/dgobbi/vtk-dicom/archive/d29a996ab2a49375a59cef5e381c1c25185ffa50.tar.gz \
-    11526c861cc7778462ec1107b0457d3255f7ff00a0c46d98bd54000901659a2d "$work/vtk-dicom"
+# Use the remote DICOM module revision from VTK 9.7.2, compatible with bool Update().
+extract https://github.com/dgobbi/vtk-dicom/archive/2160aadbd7bd89430370848dca42142769aeb04c.tar.gz \
+    8d8cbf1d005fabeab6f94680bfc21a9d957454ad3a711ad29241636ebfce1566 "$work/vtk-dicom"
 cmake -S "$work/vtk-dicom" -B "$work/build" -G Ninja \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$sdk" -DCMAKE_OSX_ARCHITECTURES=arm64 \

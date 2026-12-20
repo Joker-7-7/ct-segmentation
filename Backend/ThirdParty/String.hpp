@@ -1,7 +1,8 @@
 #pragma once
 
 #include <string>
-#include <Qstring>
+#include <string_view>
+#include <QString>
 
 namespace Viewer::Utils
 {
