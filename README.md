@@ -20,7 +20,7 @@ The DICOM viewer and manual labeling work without model files. **Segment whole C
 2. Extract the archive and move `Segmentation.app` to Applications. Open it from Finder. The build is ad-hoc signed and has no Apple notarization. If macOS blocks launch, review [Apple’s guidance for opening an app from an unidentified developer](https://support.apple.com/guide/mac-help/mh40616/mac).
 3. Choose **Open** to load a DICOM study. The viewer, label editor and NIfTI mask importer work offline. The bundle contains Qt, VTK, ITK and the CPU inference executable. These features require no separate Homebrew installation or Python environment.
 
-The [macOS workflow](.github/workflows/macos.yml) builds on an arm64 GitHub runner. It runs CTest, packages the app with its frameworks and plugins, then downloads and checks the archive on a second runner. The viewer test opens an eight-slice synthetic DICOM series. CI uses no patient data or model weights. Artifacts expire after 14 days.
+The [macOS workflow](.github/workflows/macos.yml) builds on an arm64 GitHub runner. It runs CTest, packages the app with its frameworks and plugins, then downloads and checks the archive on a second runner. The viewer test opens a synthetic 550 × 550 × 450 DICOM series, scrolls through all three views and checks the slice pixels and rendered gradients. CI uses no patient data or model weights. Artifacts expire after 14 days.
 
 #### Optional macOS models
 

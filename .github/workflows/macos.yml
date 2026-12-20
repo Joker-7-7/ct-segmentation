@@ -71,14 +71,6 @@ jobs:
       - name: Run CTest
         run: ctest --test-dir out/ci --output-on-failure --no-tests=error --timeout 120 2>&1 | tee out-test.log
 
-      - name: Check DICOM slice pixels before packaging
-        run: |
-          python3 -m venv "$RUNNER_TEMP/fixture"
-          "$RUNNER_TEMP/fixture/bin/python" -m pip install pydicom==3.0.1
-          "$RUNNER_TEMP/fixture/bin/python" -B Tests/MakeDicomSeries.py "$RUNNER_TEMP/CT"
-          out/ci/Segmentation.app/Contents/MacOS/Segmentation --smoke-test "$RUNNER_TEMP/CT" 2>&1 | tee out-slices.log
-          grep -E '^axis|^displayed' out-slices.log | awk '{text = text $0 "%0A"} END {print "::notice::" text}'
-
       - name: Package standalone app
         run: bash Tools/ci/package-macos.sh "$RUNNER_TEMP/ct-sdk" 2>&1 | tee out-package.log
 

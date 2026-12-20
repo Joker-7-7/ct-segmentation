@@ -3,6 +3,9 @@
 #include <vtkCallbackCommand.h>
 #include <vtkImageProperty.h>
 #include <vtkImageData.h>
+#include <vtkPointData.h>
+#include <vtkDataArray.h>
+#include <vtkVersionMacros.h>
 #include <vtkPlane.h>
 #include <vtkImageReslice.h>
 #include <vtkPNGWriter.h>
@@ -16,6 +19,24 @@ using namespace Dicom::Viewer::Slicer;
 using namespace Backend::Overlay;
 namespace
 {
+    void UpdateSliceImage(const AbstractSliceData::ITKToVTKFilterType::Pointer& bridge)
+    {
+        bridge->Update();
+#if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 7, 0)
+        // vtkImageImport temporarily allocates one tuple. When ITK reuses its buffer,
+        // VTK 9.7 SetArray returns early and leaves only the first pixel addressable.
+        auto* image = bridge->GetOutput();
+        auto* scalars = image->GetPointData()->GetScalars();
+        const auto pixels = image->GetNumberOfPoints();
+        if (scalars && pixels > 1 && scalars->GetNumberOfTuples() == 1 &&
+            scalars->GetNumberOfComponents() == 1 && scalars->GetCapacity() == pixels)
+        {
+            scalars->SetNumberOfTuples(pixels);
+            scalars->Modified();
+        }
+#endif
+    }
+
     void DisableEvent(vtkObject*, long unsigned int, void*, void*)
     {
     }
@@ -59,10 +80,10 @@ void AbstractSliceData::AddDataSet(VTK2ITKFilterType::Pointer reader)
     threshold->SetInput(extractFilter->GetOutput());
 
     itkToVtkOriginal->SetInput(extractFilter->GetOutput());
-    itkToVtkOriginal->Update();
+    UpdateSliceImage(itkToVtkOriginal);
 
     itkToVtkFilter->SetInput(threshold->GetOutput());
-    itkToVtkFilter->Update();
+    UpdateSliceImage(itkToVtkFilter);
 
     imgToColors_->SetInputData(itkToVtkOriginal->GetOutput());
     imgToColors_->SetLevel(ColorLevel);
@@ -108,7 +129,7 @@ void AbstractSliceData::SetUpperThreshold(int value)
     }
     threshold->SetUpperThreshold(value);
     threshold->Update();
-    itkToVtkFilter->Update();
+    UpdateSliceImage(itkToVtkFilter);
     renderWindow_->Render();
 }
 
@@ -120,7 +141,7 @@ void AbstractSliceData::SetLowerThreshold(int value)
     }
     threshold->SetLowerThreshold(value);
     threshold->Update();
-    itkToVtkFilter->Update();
+    UpdateSliceImage(itkToVtkFilter);
     renderWindow_->Render();
 }
 
@@ -205,10 +226,8 @@ void AbstractSliceData::SetSliceNumber(int slice)
     wholeImageRegion.SetIndex(start);
 
     extractFilter->SetExtractionRegion(wholeImageRegion);
-    itkToVtkFilter->Update();
-    itkToVtkOriginal->Update();
-    imgToColors_->Update();
-
+    UpdateSliceImage(itkToVtkFilter);
+    UpdateSliceImage(itkToVtkOriginal);
     imgToColors_->Modified();
     imgToColors_->Update();
     paintStyle_->SetData(imgToColors_->GetOutput());
