@@ -34,7 +34,15 @@ Keep user-supplied weights outside the signed app under `~/Library/Application S
 
 Whole-CT inference runs on CPU without Python. ToothSeg and EndoPlanner additionally require a separately prepared Python environment at `ToothSeg/python/bin/python` under the same directory. The macOS app never installs Python packages or downloads weights. The ToothSeg source and worker scripts are included in the bundle. CUDA is unavailable on macOS.
 
-### Building on Windows x64
+### Windows x64
+
+1. Open [Windows x64 in GitHub Actions](https://github.com/Joker-7-7/ct-segmentation/actions/workflows/windows.yml) while signed in. Choose a successful run and download `ct-segmentation-windows-x64.zip` from **Artifacts**.
+2. Extract the entire archive and run `Segmentation.exe`. If the Microsoft Visual C++ runtime is missing, run the included `vc_redist.x64.exe` first.
+3. Choose **Open** to load a DICOM study. The archive includes the CPU inference executable. Model weights are separate.
+
+The [Windows workflow](.github/workflows/windows.yml) caches the installed Qt, Boost, VTK with vtk-dicom, ITK, ONNX Runtime and ToothSeg files. Changes to the Qt version or [SDK setup script](Tools/ci/windows-deps.ps1) invalidate the cache. After CTest, a second runner downloads the ZIP and tests the viewer on a synthetic CT series. Its Python and software OpenGL dependencies use a separate cache. Artifacts expire after 14 days.
+
+#### Building from source
 
 1. Install CMake 3.20 or newer, a C++17 compiler, Qt 6 (Core, Quick, Network), VTK with GUISupportQt and vtk-dicom, ITK with VtkGlue, and Boost 1.85 or newer.
 2. Clone the repository and run the following commands from its root:
@@ -46,11 +54,9 @@ Whole-CT inference runs on CPU without Python. ToothSeg and EndoPlanner addition
 
 CMake must be able to find the installed libraries. If necessary, provide their locations through `CMAKE_PREFIX_PATH` or package-specific CMake variables. At runtime, the required DLLs must be available on `PATH` or deployed alongside the application.
 
-Automated Windows builds and releases are paused. Run the [tests](#tests) locally. The [workflow](Tools/ci/windows.yml) is stored with the packaging scripts for future use.
-
 ## Usage
 
-Open `Segmentation.app` on macOS or run `out/build/x64-Release/Segmentation.exe` on Windows.
+Open `Segmentation.app` on macOS or run `Segmentation.exe` on Windows.
 
 1. Use **Open** to choose a DICOM file or a folder containing a scan series.
 2. Select a label or use **Add label** to choose a color. Dots mark colors that already have a label. Select **Brush** or **Eraser** in the toolbar, then choose a shape and radius in the side panel.
