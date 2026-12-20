@@ -24,7 +24,8 @@ done
 
 # Both executables need a working Frameworks search path after relocation.
 macdeployqt "$app" -qmldir="$PWD/Gui/Ui" -executable="$bin/DentalInference" \
-    -libpath="$sdk/ort/lib" -codesign=-
+    -libpath="$sdk/ort/lib" -no-codesign
+python3 Tools/ci/relocate_macos.py "$app" "$sdk/ort/lib"
 
 for file in "$bin/"{Segmentation,DentalInference} \
             "$app/Contents/PlugIns/platforms/libqcocoa.dylib" \
