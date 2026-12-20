@@ -34,7 +34,7 @@ jobs:
       - name: Install build dependencies on the runner
         run: |
           test "$(uname -m)" = arm64
-          brew install --only-bottle ninja itk vtk boost qtbase qtdeclarative qtsvg eigen utf8cpp
+          brew install ninja itk vtk boost qtbase qtdeclarative qtsvg eigen utf8cpp 2>&1 | tee out-brew.log
 
       - name: Build vtk-dicom and prepare native inference
         run: bash Tools/ci/macos-deps.sh "$RUNNER_TEMP/ct-sdk" 2>&1 | tee out-deps.log
@@ -57,10 +57,8 @@ jobs:
       - name: Summarize failure
         if: failure()
         run: |
-          for log in out-*.log; do
-            test -f "$log" || continue
-            if grep -Eq 'error:|CMake Error|Undefined symbols|FAILED:|Test Failed' "$log"; then
-              grep -E -A 8 'error:|CMake Error|Undefined symbols|Test Failed' "$log" | cut -c1-350 | awk 'NR<=75 {print "::error::" $0}' || true
-            fi
-            tail -12 "$log" | cut -c1-350 | sed 's/^/::error::/'
-          done
+          log=$(ls -t out-*.log | head -1)
+          {
+            grep -E -A 6 'error:|CMake Error|Undefined symbols|Test Failed' "$log" || true
+            tail -18 "$log"
+          } | cut -c1-350 | awk 'NR <= 90 {gsub(/%/, "%25"); text = text $0 "%0A"} END {print "::error::" text}'
