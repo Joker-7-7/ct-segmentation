@@ -51,7 +51,7 @@ jobs:
 
       - name: Install pydicom and software OpenGL
         if: runner.os == 'Windows' && steps.tools.outputs.cache-hit != 'true'
-        run: ./Tools/ci/windows-test-deps.ps1 -Root "$env:RUNNER_TEMP/ct-test"
+        run: ./Tools/ci/windows-test-deps.ps1 -Root "$env:RUNNER_TEMP/ct-test" 2>&1 | Tee-Object smoke.log
 
       - name: Test the Windows archive
         if: runner.os == 'Windows'
@@ -62,8 +62,8 @@ jobs:
           $destination = "$env:RUNNER_TEMP/CT Viewer"
           Expand-Archive -LiteralPath ct-segmentation-windows-x64.zip -DestinationPath $destination
           # Qt and VTK must load the same OpenGL driver on the GPU-less runner.
-          Copy-Item "$env:RUNNER_TEMP/ct-test/*.dll" $destination
-          python -X utf8 -B Tests/CheckWindowsBundle.py "$destination"
+          Copy-Item "$env:RUNNER_TEMP/ct-test/mesa/*.dll" $destination
+          python -X utf8 -B Tests/CheckWindowsBundle.py "$destination" 2>&1 | Tee-Object smoke.log
 
       - name: Test the macOS bundle
         if: runner.os == 'macOS'
@@ -79,7 +79,8 @@ jobs:
           "$RUNNER_TEMP/test/bin/python" -B Tests/CheckMacBundle.py "$app" 2>&1 | tee smoke.log
 
       - name: Report viewer diagnostics
-        if: failure() && runner.os == 'macOS'
+        if: failure()
+        shell: bash
         run: |
           if test -f smoke.log; then
             tail -40 smoke.log | awk '{gsub(/%/, "%25"); text = text $0 "%0A"} END {print "::error::" text}'
