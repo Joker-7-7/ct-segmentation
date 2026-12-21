@@ -40,7 +40,7 @@ Whole-CT inference runs on CPU without Python. ToothSeg and EndoPlanner addition
 2. Extract the entire archive and run `Segmentation.exe`. If the Microsoft Visual C++ runtime is missing, run the included `vc_redist.x64.exe` first.
 3. Choose **Open** to load a DICOM study. The archive includes the CPU inference executable. Model weights are separate.
 
-The [Windows build](.github/workflows/test.yml) caches the installed Qt, Boost, VTK with vtk-dicom, ITK, ONNX Runtime and ToothSeg files. Changes to the Qt version or [SDK setup script](Tools/ci/windows-deps.ps1) invalidate the cache. Python and software OpenGL dependencies for the viewer test use a separate cache.
+The [Windows build](.github/workflows/test.yml) saves Qt, Boost, ONNX Runtime and ToothSeg before compiling VTK with vtk-dicom and ITK with VtkGlue. Each library has its own cache. Changing the Qt version or [VTK setup](Tools/ci/windows-vtk.ps1) rebuilds both libraries. Changing the [ITK setup](Tools/ci/windows-itk.ps1) rebuilds only ITK. Python and software OpenGL for the viewer test use a separate cache.
 
 #### Building from source
 

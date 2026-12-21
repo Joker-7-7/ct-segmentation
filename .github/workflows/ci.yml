@@ -51,7 +51,7 @@ jobs:
         id: source
         run: |
           for file in CMakeLists.txt \
-            Tools/ci/{windows-deps.ps1,windows-test-deps.ps1,macos-deps.sh} \
+            Tools/ci/windows-{download,deps,vtk,itk,test-deps}.ps1 Tools/ci/macos-deps.sh \
             Tools/ci/{package-windows.ps1,package-macos.sh,relocate_macos.py} \
             Tests/{CheckWindowsBundle.py,CheckMacBundle.py,MakeDicomSeries.py,ViewerSmokeTest.hpp}; do
             if [[ ! -f "$file" ]]; then

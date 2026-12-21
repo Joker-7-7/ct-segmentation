@@ -32,12 +32,12 @@ jobs:
         with:
           arch: x64
 
-      - name: Restore installed SDKs
+      - name: Restore Qt, Boost, ONNX Runtime and ToothSeg
         id: sdk
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ct-sdk
-          key: windows-2022-msvc-x64-qt-${{ env.QT_VERSION }}-${{ hashFiles('Tools/ci/windows-deps.ps1') }}
+          key: windows-2022-msvc-x64-base-qt-${{ env.QT_VERSION }}-${{ hashFiles('Tools/ci/windows-deps.ps1') }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: steps.sdk.outputs.cache-hit != 'true'
@@ -58,19 +58,69 @@ jobs:
       - name: Set up Qt paths
         run: |
           $qt = "$env:RUNNER_TEMP\ct-sdk\Qt\$env:QT_VERSION\msvc2022_64"
+          if (!(Test-Path "$qt\bin\windeployqt.exe")) { throw "Missing Qt tools at $qt" }
           "$qt\bin" >> $env:GITHUB_PATH
           "CMAKE_PREFIX_PATH=$qt" >> $env:GITHUB_ENV
 
-      - name: Build native dependencies
+      - name: Install Boost, ONNX Runtime and ToothSeg
         if: steps.sdk.outputs.cache-hit != 'true'
+        timeout-minutes: 12
         run: ./Tools/ci/windows-deps.ps1 -Root "$env:RUNNER_TEMP/ct-sdk" 2>&1 | Tee-Object out-deps.log
 
-      - name: Cache installed SDKs
+      - name: Cache base SDKs before restoring VTK and ITK
         if: steps.sdk.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ct-sdk
           key: ${{ steps.sdk.outputs.cache-primary-key }}
+
+      - name: Restore VTK with vtk-dicom
+        id: vtk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ct-sdk/vtk
+          key: windows-2022-msvc-x64-vtk-qt-${{ env.QT_VERSION }}-${{ hashFiles('Tools/ci/windows-vtk.ps1') }}
+
+      - name: Download and configure VTK with vtk-dicom
+        if: steps.vtk.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: ./Tools/ci/windows-vtk.ps1 -Root "$env:RUNNER_TEMP/ct-sdk" 2>&1 | Tee-Object out-vtk-configure.log
+
+      - name: Build and install VTK with vtk-dicom
+        if: steps.vtk.outputs.cache-hit != 'true'
+        timeout-minutes: 150
+        run: cmake --build "$env:RUNNER_TEMP/ct-sdk-src/v" --target install 2>&1 | Tee-Object out-vtk.log
+
+      - name: Cache VTK
+        if: steps.vtk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ct-sdk/vtk
+          key: ${{ steps.vtk.outputs.cache-primary-key }}
+
+      - name: Restore ITK with VtkGlue
+        id: itk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ct-sdk/itk
+          key: ${{ steps.vtk.outputs.cache-primary-key }}-itk-${{ hashFiles('Tools/ci/windows-itk.ps1') }}
+
+      - name: Download and configure ITK with VtkGlue
+        if: steps.itk.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: ./Tools/ci/windows-itk.ps1 -Root "$env:RUNNER_TEMP/ct-sdk" 2>&1 | Tee-Object out-itk-configure.log
+
+      - name: Build and install ITK with VtkGlue
+        if: steps.itk.outputs.cache-hit != 'true'
+        timeout-minutes: 120
+        run: cmake --build "$env:RUNNER_TEMP/ct-sdk-src/i" --target install 2>&1 | Tee-Object out-itk.log
+
+      - name: Cache ITK
+        if: steps.itk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ct-sdk/itk
+          key: ${{ steps.itk.outputs.cache-primary-key }}
 
       - name: Configure Release
         run: |
