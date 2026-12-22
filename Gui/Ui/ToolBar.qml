@@ -17,6 +17,7 @@ Rectangle {
     signal openFolder
     signal openFile
     signal importMask
+    signal segmentAll
     signal segmentVolume
     signal segmentTeeth
     signal segmentTeethAndPulp
@@ -140,6 +141,12 @@ Rectangle {
                 id: autoMenu
                 width: 280
                 x: autoButton.width - width
+                Controls.MenuItem {
+                    text: qsTr("Segment all structures")
+                    icon.source: Theme.icon("scan")
+                    onTriggered: root.segmentAll()
+                }
+                Controls.MenuSeparator {}
                 Controls.MenuItem {
                     text: qsTr("Segment whole CT")
                     icon.source: Theme.icon("cube")

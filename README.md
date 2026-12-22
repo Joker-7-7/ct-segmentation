@@ -68,6 +68,10 @@ Use **Active label** to rename, hide or delete the selection. The eye next to a 
 
 ### Automatic segmentation
 
+Choose **Auto-segment → Segment all structures** to run DentalSegmentator, ToothSeg and EndoPlanner in sequence on one CT snapshot. This requires all three sets of weights and the ToothSeg Python environment described below. The jaws and mandibular canal take priority where predictions overlap. Individual teeth replace the two grouped tooth labels. Each accepted pulp and root canal prediction becomes a separate editable layer inside its tooth.
+
+The application replaces **all existing labels and manual edits** only when the full result is ready. Cancelling, a failed stage, an empty whole-CT mask or a merge with no usable teeth leaves the current segmentation intact. An empty or rejected canal prediction skips just that layer. The status bar lists skipped tooth classes.
+
 The optional DentalInference process runs DentalSegmentator on CPU or, on Windows, NVIDIA CUDA. For a packaged Mac app, use the [macOS model locations](#optional-macos-models). To enable CPU inference on a fresh Windows clone, follow these steps.
 
 1. Download the [official DentalSegmentator model](https://github.com/gaudot/SlicerDentalSegmentator/releases/download/v1.0.0-alpha/Dataset111_453CT_v100.zip) and the [ONNX Runtime 1.20.1 Windows x64 CPU package](https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip). Extract both archives into `LocalAssets/dental-model/` so the directories match the layout below.
@@ -100,7 +104,7 @@ Place the [ToothSeg source tree](https://github.com/MIC-DKFZ/ToothSeg) in `Local
 
 Download the published [ToothSeg.zip](https://zenodo.org/records/14893540) separately and extract its `ToothSeg/Dataset121_ToothFairy2_Teeth` and `ToothSeg/Dataset123_ToothFairy2fixed_teeth_spacing02_brd3px` directories into `LocalAssets/toothseg-model/nnUNet_results/`. CMake checks both `fold_5/checkpoint_final.pth` files at build time. Its `ToothSegModelFiles` target copies changed files beside the executable on every build, as with the whole-CT model. `TOOTHSEG_MODEL_DIRECTORY` can override the source directory. `LocalAssets/` is ignored by Git.
 
-To keep the jaws and mandibular canal, open **Auto-segment** and run **Segment whole CT** first, then **Segment individual teeth** on the same scan. You can also run ToothSeg directly on an open CT. On Windows, the **Auto-segment** menu includes the CPU and CUDA options.
+For jaws, mandibular canal and individual teeth without pulp predictions, open **Auto-segment** and run **Segment whole CT** first, then **Segment individual teeth** on the same scan. You can also run ToothSeg directly on an open CT. On Windows, the **Auto-segment** menu includes the CPU and CUDA options.
 
 Select a numbered button under **Upper teeth** or **Lower teeth** to edit that class. Search by label name or class number. ToothSeg assigns classes 1–16 to the upper arch and 17–32 to the lower arch. These indices are independent of FDI numbering and can include empty labels for missing teeth.
 
@@ -184,6 +188,7 @@ With the ToothSeg environment installed, run the Python checks on synthetic data
 & "$env:LOCALAPPDATA/Segmentation/ToothSeg/python/Scripts/python.exe" Tests/PulpInferenceTest.py
 & out/build/x64-Release/ToothSegImportTest.exe --infer path/to/ct.nii.gz cuda
 & out/build/x64-Release/ToothSegImportTest.exe --combined path/to/ct.nii.gz cuda
+& out/build/x64-Release/ToothSegImportTest.exe --full path/to/ct.nii.gz cuda
 & out/build/x64-Release/ToothSegImportTest.exe --pulp path/to/ct.nii.gz path/to/teeth.nii.gz 6 cuda
 ```
 

@@ -1,4 +1,5 @@
 #include "DentalInferenceJob.hpp"
+#include "Backend/Segmentation/MergeToothSeg.hpp"
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QDir>
@@ -7,7 +8,7 @@
 #include <QStandardPaths>
 #include <itkImageFileWriter.h>
 #include <itkImageFileReader.h>
-#include <array>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -56,7 +57,8 @@ DentalInferenceJob::DentalInferenceJob(QObject* parent) :
             const auto line = process_.readLine().trimmed();
             if (progress && cancelled_ == false && line.isEmpty() == false)
             {
-                progress(QString::fromUtf8(line));
+                const auto message = QString::fromUtf8(line);
+                progress(kind_ == Kind::AllStructures ? "Anatomy: " + message : message);
             }
         }
     });
@@ -95,7 +97,7 @@ DentalInferenceJob::DentalInferenceJob(QObject* parent) :
                 );
                 return;
             }
-            loadResult(directory_->filePath("output.nii.gz"));
+            loadResult(directory_->filePath("anatomy.nii.gz"), kind_ == Kind::AllStructures);
         }
     );
 }
@@ -163,11 +165,16 @@ std::vector<LabelMetaData> DentalInferenceJob::labels()
 
 std::vector<LabelMetaData> DentalInferenceJob::resultLabels() const
 {
+    return kind_ == Kind::AllStructures ? mergedLabels_ : classLabels();
+}
+
+std::vector<LabelMetaData> DentalInferenceJob::classLabels() const
+{
     if (isPulp())
     {
         return { pulpLabel_ };
     }
-    if (!isToothSeg())
+    if (kind_ == Kind::WholeCt)
     {
         return labels();
     }
@@ -226,97 +233,17 @@ void DentalInferenceJob::importToothSegMask(Image::Pointer geometry, QString pat
     loadResult(std::move(path));
 }
 
-void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, QString device)
+void DentalInferenceJob::start(
+    Image::Pointer snapshot, QString modelDirectory, QString device, bool allStructures
+)
 {
-    if (active_)
-    {
-        return;
-    }
-    active_ = true;
-    cancelled_ = false;
-    kind_ = Kind::WholeCt;
-    retirePython();
-    processError_.clear();
-    try
-    {
-        QString program = QCoreApplication::applicationDirPath() + "/DentalInference";
-#ifdef Q_OS_WIN
-        program += ".exe";
-#endif
-        if (modelDirectory.isEmpty())
-        {
-            modelDirectory = dentalModelDirectory();
-        }
-        if (snapshot == nullptr)
-        {
-            finish({}, "No CT volume is available.");
-            return;
-        }
-        if (!QFileInfo(program).isExecutable())
-        {
-            finish(
-                {},
-                "DentalInference is missing. Build with SEGMENTATION_BUILD_DENTAL_INFERENCE=ON."
-            );
-            return;
-        }
-        for (const auto* file : { "dental.onnx", "plans.json", "dataset.json", "gaussian.bin" })
-        {
-            if (QFileInfo::exists(QDir(modelDirectory).filePath(file)) == false)
-            {
-                finish(
-                    {}, QString("Missing model file: %1").arg(QDir(modelDirectory).filePath(file))
-                );
-                return;
-            }
-        }
-        directory_ =
-            std::make_unique<QTemporaryDir>(QDir::tempPath() + "/DentalSegmentator-XXXXXX");
-        if (directory_->isValid() == false)
-        {
-            finish({}, "Cannot create a temporary inference directory.");
-            return;
-        }
-        if (progress)
-        {
-            progress("Preparing CT...");
-        }
-        geometry_ = copyGeometry(*snapshot);
-        const auto input = directory_->filePath("input.nii"),
-                   output = directory_->filePath("output.nii.gz");
-        join();
-        io_ = std::thread([this, snapshot, input, output, program, modelDirectory, device] {
-            QString error;
-            try
-            {
-                auto writer = itk::ImageFileWriter<Image>::New();
-                writer->SetFileName(input.toStdString());
-                writer->SetInput(snapshot);
-                writer->Update();
-            }
-            catch (const std::exception& e)
-            {
-                error = QString::fromUtf8(e.what());
-            }
-            QMetaObject::invokeMethod(
-                this,
-                [this, error, input, output, program, modelDirectory, device] {
-                    join();
-                    if (cancelled_ || error.isEmpty() == false)
-                    {
-                        finish({}, error);
-                        return;
-                    }
-                    process_.start(program, { input, output, modelDirectory, device });
-                },
-                Qt::QueuedConnection
-            );
-        });
-    }
-    catch (const std::exception& e)
-    {
-        finish({}, QString::fromUtf8(e.what()));
-    }
+    startJob(
+        std::move(snapshot),
+        allStructures ? Kind::AllStructures : Kind::WholeCt,
+        std::move(device),
+        std::move(modelDirectory),
+        {}
+    );
 }
 
 PulpCrops DentalInferenceJob::takePulpCrops()
@@ -328,18 +255,18 @@ PulpCrops DentalInferenceJob::takePulpCrops()
 
 void DentalInferenceJob::startToothSeg(Image::Pointer snapshot, QString device, bool withPulp)
 {
-    startPython(
-        std::move(snapshot), std::move(device), withPulp ? Kind::TeethAndPulp : Kind::Teeth, {}
+    startJob(
+        std::move(snapshot), withPulp ? Kind::TeethAndPulp : Kind::Teeth, std::move(device), {}, {}
     );
 }
 
 void DentalInferenceJob::startPulp(PulpInput input, QString device)
 {
-    startPython(std::move(input.image), std::move(device), Kind::Pulp, std::move(input.label));
+    startJob(std::move(input.image), Kind::Pulp, std::move(device), {}, std::move(input.label));
 }
 
-void DentalInferenceJob::startPython(
-    Image::Pointer snapshot, QString device, Kind kind, LabelMetaData pulp
+void DentalInferenceJob::startJob(
+    Image::Pointer snapshot, Kind kind, QString device, QString modelDirectory, LabelMetaData pulp
 )
 {
     if (active_)
@@ -350,63 +277,51 @@ void DentalInferenceJob::startPython(
     cancelled_ = false;
     kind_ = kind;
     pulpLabel_ = std::move(pulp);
+    mergedLabels_.clear();
     processError_.clear();
     try
     {
-        const QString sourceDirectory = applicationResources().filePath("toothseg-source");
-        const QString script = QDir(sourceDirectory).filePath("scripts/toothseg_bootstrap.py");
-        const QString appData =
-            QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-        const QString cache = QDir(appData).filePath("ToothSeg");
-        QStringList arguments;
-#ifdef Q_OS_WIN
-        QString python = QStandardPaths::findExecutable("python");
-        if (python.isEmpty())
+        if (!snapshot)
         {
-            python = QStandardPaths::findExecutable("py");
-            arguments << "-3";
-        }
-#elif defined(Q_OS_MACOS)
-        // Finder has a minimal PATH. Only run an explicitly provisioned environment.
-        const QString python = QDir(cache).filePath("python/bin/python");
-        if (!QFileInfo(python).isExecutable())
-        {
-            finish({}, QString("ToothSeg needs an optional Python environment at %1. See README.")
-                           .arg(python));
+            finish({}, "No CT volume is available.");
             return;
         }
-#else
-        const QString python = QStandardPaths::findExecutable("python3");
-#endif
-        if (snapshot == nullptr || python.isEmpty() || QFileInfo::exists(script) == false ||
-            appData.isEmpty())
-        {
-            finish({}, "ToothSeg source or Python is missing. Check the application deployment.");
-            return;
-        }
-        directory_ = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/ToothSeg-XXXXXX");
-        if (directory_->isValid() == false)
+        const bool native = kind == Kind::WholeCt || kind == Kind::AllStructures;
+        directory_ = std::make_unique<QTemporaryDir>(
+            QDir::tempPath() + (native ? "/DentalSegmentator-XXXXXX" : "/ToothSeg-XXXXXX")
+        );
+        if (!directory_->isValid())
         {
             finish({}, "Cannot create a temporary inference directory.");
             return;
         }
-        geometry_ = copyGeometry(*snapshot);
-        const QString input = directory_->filePath("input.nii");
-        arguments << "-B" << "-u" << script << "--serve" << "--source" << sourceDirectory << "--cache"
-                  << cache;
-        const auto mode = isPulp() ? "pulp" : (kind == Kind::TeethAndPulp ? "combined" : "teeth");
-        const QJsonObject request{ { "directory", directory_->path() },
-                                   { "mode", mode },
-                                   { "device", device } };
-        const auto job = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
+        if (native)
+        {
+            retirePython();
+            configureNative(std::move(modelDirectory), device);
+        }
+        if (kind != Kind::WholeCt)
+        {
+            configurePython(device);
+        }
         if (progress)
         {
             progress(
-                isPulp() ? "Writing tooth crop for EndoPlanner..." : "Writing CT for ToothSeg..."
+                native     ? "Preparing CT..."
+                : isPulp() ? "Writing tooth crop for EndoPlanner..."
+                           : "Writing CT for ToothSeg..."
             );
         }
+        if (cancelled_)
+        {
+            finish({}, {});
+            return;
+        }
+        // Both processes consume the same input. Only geometry survives the writer thread.
+        geometry_ = copyGeometry(*snapshot);
+        const auto input = directory_->filePath("input.nii");
         join();
-        io_ = std::thread([this, snapshot, input, python, arguments, job] {
+        io_ = std::thread([this, snapshot = std::move(snapshot), input, native] {
             QString error;
             try
             {
@@ -421,14 +336,21 @@ void DentalInferenceJob::startPython(
             }
             QMetaObject::invokeMethod(
                 this,
-                [this, error, python, arguments, job] {
+                [this, error, native] {
                     join();
-                    if (cancelled_ || error.isEmpty() == false)
+                    if (cancelled_ || !error.isEmpty())
                     {
                         finish({}, error);
                         return;
                     }
-                    submitPython(python, arguments, job);
+                    if (native)
+                    {
+                        process_.start();
+                    }
+                    else
+                    {
+                        submitPython();
+                    }
                 },
                 Qt::QueuedConnection
             );
@@ -438,6 +360,80 @@ void DentalInferenceJob::startPython(
     {
         finish({}, QString::fromUtf8(e.what()));
     }
+}
+
+void DentalInferenceJob::configureNative(QString modelDirectory, const QString& device)
+{
+    QString program = QCoreApplication::applicationDirPath() + "/DentalInference";
+#ifdef Q_OS_WIN
+    program += ".exe";
+#endif
+    if (modelDirectory.isEmpty())
+    {
+        modelDirectory = dentalModelDirectory();
+    }
+    if (!QFileInfo(program).isExecutable())
+    {
+        throw std::runtime_error(
+            "DentalInference is missing. Build with SEGMENTATION_BUILD_DENTAL_INFERENCE=ON."
+        );
+    }
+    for (const auto* file : { "dental.onnx", "plans.json", "dataset.json", "gaussian.bin" })
+    {
+        const auto path = QDir(modelDirectory).filePath(file);
+        if (!QFileInfo::exists(path))
+        {
+            throw std::runtime_error(QString("Missing model file: %1").arg(path).toStdString());
+        }
+    }
+    process_.setProgram(program);
+    process_.setArguments({ directory_->filePath("input.nii"),
+                            directory_->filePath("anatomy.nii.gz"),
+                            modelDirectory,
+                            device });
+}
+
+void DentalInferenceJob::configurePython(const QString& device)
+{
+    const QString sourceDirectory = applicationResources().filePath("toothseg-source");
+    const QString script = QDir(sourceDirectory).filePath("scripts/toothseg_bootstrap.py");
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const QString cache = QDir(appData).filePath("ToothSeg");
+    auto& [python, arguments, job] = pythonRequest_;
+#ifdef Q_OS_WIN
+    python = QStandardPaths::findExecutable("python");
+    if (python.isEmpty())
+    {
+        python = QStandardPaths::findExecutable("py");
+        arguments << "-3";
+    }
+#elif defined(Q_OS_MACOS)
+    // Finder has a minimal PATH. Only run an explicitly provisioned environment.
+    python = QDir(cache).filePath("python/bin/python");
+    if (!QFileInfo(python).isExecutable())
+    {
+        throw std::runtime_error(
+            QString("ToothSeg needs an optional Python environment at %1. See README.")
+                .arg(python)
+                .toStdString()
+        );
+    }
+#else
+    python = QStandardPaths::findExecutable("python3");
+#endif
+    if (python.isEmpty() || !QFileInfo::exists(script) || appData.isEmpty())
+    {
+        throw std::runtime_error(
+            "ToothSeg source or Python is missing. Check the application deployment."
+        );
+    }
+    arguments << "-B" << "-u" << script << "--serve" << "--source" << sourceDirectory << "--cache"
+              << cache;
+    const auto mode = isPulp() ? "pulp" : (withPulpCrops() ? "combined" : "teeth");
+    const QJsonObject request{ { "directory", directory_->path() },
+                               { "mode", mode },
+                               { "device", device } };
+    job = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
 }
 
 void DentalInferenceJob::retirePython()
@@ -468,10 +464,9 @@ void DentalInferenceJob::pythonStopped(QProcess* worker, const QString& error)
     }
 }
 
-void DentalInferenceJob::submitPython(
-    const QString& program, const QStringList& arguments, const QByteArray& job
-)
+void DentalInferenceJob::submitPython()
 {
+    const auto [program, arguments, job] = std::move(pythonRequest_);
     pythonIdle_.stop();
     pythonPending_ = true;
     if (!pythonWorker_)
@@ -557,10 +552,16 @@ void DentalInferenceJob::finish(Mask::Pointer mask, QString error)
     }
     join();
     active_ = false;
-    if (kind_ != Kind::TeethAndPulp || !mask || cancelled_)
+    if (!withPulpCrops() || !mask || cancelled_)
     {
         pulpCrops_.clear();
     }
+    if (!mask || cancelled_)
+    {
+        mergedLabels_.clear();
+    }
+    anatomy_ = nullptr;
+    pythonRequest_ = {};
     geometry_ = nullptr;
     directory_.reset();
     if (completed)
@@ -569,17 +570,22 @@ void DentalInferenceJob::finish(Mask::Pointer mask, QString error)
     }
 }
 
-void DentalInferenceJob::loadResult(QString path)
+void DentalInferenceJob::loadResult(QString path, bool anatomyStage)
 {
     if (progress)
     {
-        progress("Loading segmentation...");
+        progress(anatomyStage ? "Checking anatomy..." : "Loading segmentation...");
+    }
+    if (cancelled_)
+    {
+        finish({}, {});
+        return;
     }
     const auto source = geometry_;
     std::vector<LabelMetaData> metadata;
     try
     {
-        metadata = resultLabels();
+        metadata = anatomyStage ? labels() : classLabels();
     }
     catch (const std::exception& e)
     {
@@ -587,16 +593,18 @@ void DentalInferenceJob::loadResult(QString path)
         return;
     }
     join();
-    const bool withPulp = kind_ == Kind::TeethAndPulp;
-    io_ = std::thread([this,
+    const bool withPulp = !anatomyStage && withPulpCrops();
+    auto readResult = [this,
                        path = std::move(path),
                        source,
                        metadata = std::move(metadata),
-                       withPulp] {
+                       anatomyStage,
+                       anatomy = std::move(anatomy_),
+                       withPulp]() mutable {
         QString error;
         Mask::Pointer result;
         PulpCrops crops;
-        std::array<bool, 33> found{};
+        std::bitset<33> found;
         auto readMask = [&](const QString& file, bool crop) {
             using LabelImage = itk::Image<unsigned short, 3>;
             auto reader = itk::ImageFileReader<LabelImage>::New();
@@ -678,9 +686,9 @@ void DentalInferenceJob::loadResult(QString path)
                         else
                         {
                             line.emplace_back(1, mapped);
-                            if (withPulp && !crop)
+                            if ((withPulp || anatomyStage) && !crop && value)
                             {
-                                found[value] = true;
+                                found.set(value);
                             }
                         }
                     }
@@ -691,6 +699,16 @@ void DentalInferenceJob::loadResult(QString path)
         try
         {
             result = readMask(path, false);
+            if (anatomyStage && found.none())
+            {
+                throw std::runtime_error("No dental anatomy was detected. Segmentation unchanged.");
+            }
+            if (anatomy)
+            {
+                // Merge into the new prediction, independently of the currently displayed mask.
+                MergeToothSeg(*anatomy, labels(), *result, metadata);
+                anatomy = nullptr;
+            }
             if (withPulp)
             {
                 const auto directory = QFileInfo(path).dir();
@@ -712,11 +730,50 @@ void DentalInferenceJob::loadResult(QString path)
         }
         QMetaObject::invokeMethod(
             this,
-            [this, result, error, crops = std::move(crops)]() mutable {
+            [this,
+             result,
+             error,
+             anatomyStage,
+             metadata = std::move(metadata),
+             crops = std::move(crops)]() mutable {
+                if (cancelled_ || !result)
+                {
+                    finish({}, error);
+                    return;
+                }
+                if (anatomyStage)
+                {
+                    join();
+                    anatomy_ = std::move(result);
+                    processError_.clear();
+                    if (progress)
+                    {
+                        progress("Starting ToothSeg and EndoPlanner...");
+                    }
+                    if (cancelled_)
+                    {
+                        finish({}, {});
+                        return;
+                    }
+                    submitPython();
+                    return;
+                }
+                if (kind_ == Kind::AllStructures)
+                {
+                    mergedLabels_ = std::move(metadata);
+                }
                 pulpCrops_ = std::move(crops);
-                finish(cancelled_ ? Mask::Pointer{} : result, error);
+                finish(result, {});
             },
             Qt::QueuedConnection
         );
-    });
+    };
+    try
+    {
+        io_ = std::thread(std::move(readResult));
+    }
+    catch (const std::exception& e)
+    {
+        finish({}, QString::fromUtf8(e.what()));
+    }
 }

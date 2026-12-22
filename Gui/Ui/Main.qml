@@ -45,6 +45,7 @@ ApplicationWindow {
         onOpenFolder: folder.open()
         onOpenFile: file.open()
         onImportMask: toothMaskFile.open()
+        onSegmentAll: allStructuresDialog.open()
         onSegmentVolume: replaceDialog.open()
         onSegmentTeeth: toothSegDialog.open()
         onSegmentTeethAndPulp: teethAndPulpDialog.open()
@@ -327,6 +328,13 @@ ApplicationWindow {
     readonly property string pythonNotice: Qt.platform.os === "osx"
         ? qsTr("Requires the optional ToothSeg Python environment and model weights.")
         : qsTr("The first run may install Python dependencies.")
+    NoticeDialog {
+        id: allStructuresDialog
+        title: qsTr("Segment all structures")
+        message: qsTr("Segment the jaws, mandibular canal, individual teeth, pulp and root canals on %1? A successful run replaces all labels and manual edits. Teeth without a usable canal prediction keep their tooth mask.").arg(bar.deviceName) + " " + root.pythonNotice
+        acceptText: qsTr("Segment all")
+        onAccepted: adapter.RunDentalSegmentation(bar.device, true)
+    }
     NoticeDialog {
         id: toothSegDialog
         title: qsTr("Segment individual teeth")

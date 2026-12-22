@@ -267,6 +267,7 @@ endif()
 if(SEGMENTATION_BUILD_TESTS AND SEGMENTATION_BUILD_DENTAL_INFERENCE)
     add_executable(DentalJobTest Tests/DentalJobTest.cpp
         UI/Adapters/DentalInferenceJob.cpp UI/Adapters/DentalInferenceJob.hpp
+        Backend/Segmentation/MergeToothSeg.cpp
         Backend/Segmentation/LabelMetaData.cpp)
     target_link_libraries(DentalJobTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})
     target_include_directories(DentalJobTest PRIVATE ${Boost_INCLUDE_DIR})

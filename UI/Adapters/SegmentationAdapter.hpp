@@ -44,7 +44,7 @@ namespace UI::Adapters
         ~SegmentationAdapter() override;
         bool dentalRunning() const;
         QString dentalStatus() const;
-        Q_INVOKABLE void RunDentalSegmentation(QString device);
+        Q_INVOKABLE void RunDentalSegmentation(QString device, bool allStructures = false);
         Q_INVOKABLE void RunToothSeg(QString device);
         Q_INVOKABLE void RunTeethAndPulp(QString device);
         Q_INVOKABLE void RunPulpSegmentation(QString device);

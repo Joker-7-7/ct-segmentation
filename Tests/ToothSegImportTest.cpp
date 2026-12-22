@@ -101,6 +101,26 @@ namespace
             "Missed tooth on background"
         );
 
+        // Class 1 changed palette ID during the merge. Its pulp overlaps the mandibular
+        // canal at offset 7 and must follow only the two remaining tooth voxels.
+        auto crop = Mask::New();
+        Mask::PointType cropOrigin;
+        pending->TransformIndexToPhysicalPoint(pending->GetBufferedRegion().GetIndex(), cropOrigin);
+        crop->SetOrigin(cropOrigin);
+        crop->SetRegions(pending->GetBufferedRegion().GetSize());
+        crop->Allocate(true);
+        crop->GetBuffer()->GetPixel({ { 0, 0 } }) = { { 6, 0 }, { 2, 1 }, { 1, 0 }, { 1, 1 } };
+        auto withPulp = merged;
+        const auto layers = PreparePulpLayers(*pending, { { 1, crop } }, withPulp);
+        const auto pulp = withPulp.back().label;
+        Check(
+            layers.size() == 1 && withPulp.back().pulpForTooth == 1 &&
+                layers.at(pulp).mask->GetBuffer()->GetPixel(row) ==
+                    Mask::RLLine{ { 6, 0 }, { 1, pulp }, { 2, 0 }, { 1, pulp } } &&
+                pending->GetBuffer()->GetPixel(row) == expected,
+            "Pulp did not follow the remapped tooth or changed the merged anatomy"
+        );
+
         auto repeated = MakeMask();
         auto replacement = teeth;
         repeated->GetBuffer()->GetPixel(row) = { { 10, teeth[2].label } };
@@ -436,11 +456,14 @@ namespace
     }
 
     // Optional integration check with a local CT and the application's deployed models.
-    void CheckInference(const QString& path, const QString& device, bool withPulp)
+    void CheckInference(const QStringList& args)
     {
+        const bool full = args[1] == "--full";
+        const bool withPulp = full || args[1] == "--combined";
+        const auto device = args[3];
         QCoreApplication::setApplicationName("Segmentation");
         auto reader = itk::ImageFileReader<Image>::New();
-        reader->SetFileName(path.toStdString());
+        reader->SetFileName(args[2].toStdString());
         reader->Update();
         Image::Pointer source = reader->GetOutput();
         source->DisconnectPipeline();
@@ -450,32 +473,60 @@ namespace
         QEventLoop loop;
         Mask::Pointer result;
         QString error;
-        bool done = false, boundaries = false, classes = false;
+        bool done = false, cancelled = false, boundaries = false, classes = false;
+        bool cancelAfterAnatomy = full;
         job.progress = [&](const QString& message) {
             std::cout << message.toStdString() << std::endl;
+            if (cancelAfterAnatomy && message.startsWith("Starting ToothSeg and EndoPlanner"))
+            {
+                job.cancel();
+            }
             if (message.contains("tiles"))
             {
                 boundaries |= message.startsWith("1/2");
                 classes |= message.startsWith("2/2");
             }
         };
-        job.completed = [&](auto mask, auto message, bool cancelled) {
+        job.completed = [&](auto mask, auto message, bool stopped) {
             result = mask;
-            error = cancelled ? QStringLiteral("Unexpected cancellation") : message;
+            error = message;
+            cancelled = stopped;
             done = true;
             loop.quit();
         };
-        QTimer::singleShot(900000, &loop, &QEventLoop::quit);
-        job.startToothSeg(std::move(source), device, withPulp);
-        if (!done)
+        auto wait = [&] {
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+            deadline.start(900000);
+            if (!done)
+            {
+                loop.exec();
+            }
+            Check(done, "Inference timed out");
+            done = false;
+            if (!error.isEmpty())
+            {
+                throw std::runtime_error(error.toStdString());
+            }
+        };
+        if (full)
         {
-            loop.exec();
+            job.start(source, args.value(4), device, true);
+            wait();
+            Check(
+                cancelled && !result && job.resultLabels().empty() && job.takePulpCrops().empty(),
+                "Cancelled full segmentation published an intermediate result"
+            );
+            cancelAfterAnatomy = false;
+            job.start(std::move(source), args.value(4), device, true);
         }
-        Check(done, "Inference timed out");
-        if (!error.isEmpty())
+        else
         {
-            throw std::runtime_error(error.toStdString());
+            job.startToothSeg(std::move(source), device, withPulp);
         }
+        wait();
+        Check(!cancelled, "Unexpected cancellation");
         Check(boundaries && classes, "Missing tile progress from one of the models");
         Check(result && result->GetBufferedRegion() == region, "Incorrect inference geometry");
         std::set<unsigned short> ids;
@@ -494,14 +545,39 @@ namespace
             }
             Check(width == region.GetSize()[0], "Incomplete inference row");
         }
+        auto labels = job.resultLabels();
+        if (full)
+        {
+            Check(!job.isToothSeg() && !job.isPulp(), "Full result would overwrite only teeth");
+            const auto anatomy = DentalInferenceJob::labels();
+            Check(
+                labels.size() == 35 && labels[32].label == anatomy[0].label &&
+                    labels[33].label == anatomy[1].label && labels[34].label == anatomy[4].label,
+                "Expected 32 teeth, two jaws and the mandibular canal"
+            );
+            for (std::size_t i = 32; i < labels.size(); ++i)
+            {
+                ids.erase(labels[i].label);
+            }
+        }
         Check(!ids.empty() && ids.size() <= 32, "Unexpected number of tooth classes");
         const auto crops = job.takePulpCrops();
         if (withPulp)
         {
-            Check(crops.size() == ids.size(), "Missing or unexpected EndoPlanner crops");
-            auto labels = job.resultLabels();
+            // An entire tooth can be occluded by protected anatomy during the merge.
+            Check(full || crops.size() == ids.size(), "Missing or unexpected EndoPlanner crops");
+            for (const auto& tooth : labels)
+            {
+                if (tooth.isTooth && ids.count(tooth.label))
+                {
+                    Check(crops.count(tooth.toothClass) == 1, "Missing tooth crop");
+                }
+            }
+            const auto count = labels.size();
             auto layers = PreparePulpLayers(*result, crops, labels);
-            Check(!layers.empty() && labels.size() == 32 + layers.size(), "Missing canal layers");
+            Check(
+                !layers.empty() && labels.size() == count + layers.size(), "Missing canal layers"
+            );
             std::cout << "Root canal layers: " << layers.size() << "/" << crops.size() << '\n';
         }
         else
@@ -517,22 +593,22 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     try
     {
-        if (app.arguments().size() == 4 &&
-            (app.arguments()[1] == "--infer" || app.arguments()[1] == "--combined"))
+        const auto args = app.arguments();
+        if ((args.size() == 4 && (args[1] == "--infer" || args[1] == "--combined")) ||
+            ((args.size() == 4 || args.size() == 5) && args[1] == "--full"))
         {
-            CheckInference(
-                app.arguments()[2], app.arguments()[3], app.arguments()[1] == "--combined"
-            );
+            CheckInference(args);
             return 0;
         }
-        if (app.arguments().size() == 6 && app.arguments()[1] == "--pulp")
+        if (args.size() == 6 && args[1] == "--pulp")
         {
-            CheckPulpInference(app.arguments());
+            CheckPulpInference(args);
             return 0;
         }
         Check(
-            app.arguments().size() == 1,
-            "Usage: ToothSegImportTest [--infer|--combined input.nii.gz cpu|cuda | --pulp input.nii.gz "
+            args.size() == 1,
+            "Usage: ToothSegImportTest [--infer|--combined input.nii.gz cpu|cuda | "
+            "--full input.nii.gz cpu|cuda [dental-model] | --pulp input.nii.gz "
             "teeth.nii.gz class cpu|cuda]"
         );
         CheckPulpCrop();

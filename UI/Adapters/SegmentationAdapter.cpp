@@ -71,31 +71,32 @@ SegmentationAdapter::SegmentationAdapter() :
                         MergeToothSeg(
                             *manager_->storage.mask, manager_->metadata.labels, *mask, metadata
                         );
+                    }
+                    // Full segmentation already merged its own anatomy in the IO thread.
+                    if (!crops.empty())
+                    {
                         // Allocate canal colors after the merge has resolved tooth palette IDs.
-                        if (!crops.empty())
+                        layers = PreparePulpLayers(*mask, crops, metadata);
+                        summary = QString("Root canals in %1 of %2 teeth.")
+                                      .arg(layers.size())
+                                      .arg(crops.size());
+                        QStringList skipped;
+                        for (const auto& entry : crops)
                         {
-                            layers = PreparePulpLayers(*mask, crops, metadata);
-                            summary = QString("Root canals in %1 of %2 teeth.")
-                                          .arg(layers.size())
-                                          .arg(crops.size());
-                            QStringList skipped;
-                            for (const auto& entry : crops)
+                            if (std::none_of(
+                                    metadata.begin(),
+                                    metadata.end(),
+                                    [&entry](const auto& item) {
+                                        return item.pulpForTooth == entry.first;
+                                    }
+                                ))
                             {
-                                if (std::none_of(
-                                        metadata.begin(),
-                                        metadata.end(),
-                                        [&entry](const auto& item) {
-                                            return item.pulpForTooth == entry.first;
-                                        }
-                                    ))
-                                {
-                                    skipped.append(QString::number(entry.first));
-                                }
+                                skipped.append(QString::number(entry.first));
                             }
-                            if (!skipped.isEmpty())
-                            {
-                                summary += " Skipped classes " + skipped.join(", ") + ".";
-                            }
+                        }
+                        if (!skipped.isEmpty())
+                        {
+                            summary += " Skipped classes " + skipped.join(", ") + ".";
                         }
                     }
                     selected = metadata.front().label;
@@ -556,7 +557,7 @@ void SegmentationAdapter::CancelDentalSegmentation()
     dentalJob_->cancel();
 }
 
-void SegmentationAdapter::RunDentalSegmentation(QString device)
+void SegmentationAdapter::RunDentalSegmentation(QString device, bool allStructures)
 {
     if (ready_ == false || busy_ || mainScene_ == nullptr)
     {
@@ -569,7 +570,7 @@ void SegmentationAdapter::RunDentalSegmentation(QString device)
     dentalStatus_ = "Copying CT...";
     emit busyChanged();
     emit dentalChanged();
-    Queue([this, device] {
+    Queue([this, device, allStructures] {
         DentalInferenceJob::Image::Pointer snapshot;
         SegmentationMask::VTK2ITKFilterType::Pointer source;
         QString error;
@@ -594,7 +595,7 @@ void SegmentationAdapter::RunDentalSegmentation(QString device)
         }
         QMetaObject::invokeMethod(
             this,
-            [this, snapshot, source, error, device] {
+            [this, snapshot, source, error, device, allStructures] {
                 if (error.isEmpty() == false)
                 {
                     FinishDental(error);
@@ -607,7 +608,7 @@ void SegmentationAdapter::RunDentalSegmentation(QString device)
                     return;
                 }
                 dentalSource_ = source;
-                dentalJob_->start(snapshot, {}, device);
+                dentalJob_->start(snapshot, {}, device, allStructures);
             },
             Qt::QueuedConnection
         );

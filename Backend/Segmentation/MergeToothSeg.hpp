@@ -3,8 +3,8 @@
 #include "LabelMetaData.hpp"
 #include "SegmentationMask.hpp"
 
-// Prepare the unpublished ToothSeg result on the render thread. On failure discard the
-// pending mask and labels. The active segmentation is never modified here.
+// The caller owns the pending result and keeps the source mask stable during the merge.
+// On failure discard the pending mask and labels. The source remains unchanged.
 void MergeToothSeg(
     const SegmentationMask::RLE3Type& current,
     const std::vector<LabelMetaData>& currentLabels,

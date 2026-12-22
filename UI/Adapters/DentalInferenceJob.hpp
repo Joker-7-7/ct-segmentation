@@ -8,8 +8,8 @@
 #include <thread>
 #include <functional>
 
-// GUI-thread controller. IO runs in a joined worker; inference is a killable
-// native process. No mutable image data or VTK objects are shared with it.
+// GUI-thread controller. IO runs in a joined worker. Inference processes only
+// see temporary files, never mutable image data or VTK objects.
 class DentalInferenceJob final : public QObject
 {
     Q_OBJECT
@@ -18,7 +18,9 @@ public:
     using Mask = SegmentationMask::RLE3Type;
     explicit DentalInferenceJob(QObject* parent = nullptr);
     ~DentalInferenceJob() override;
-    void start(Image::Pointer snapshot, QString modelDirectory, QString device);
+    void start(
+        Image::Pointer snapshot, QString modelDirectory, QString device, bool allStructures = false
+    );
     void startToothSeg(Image::Pointer snapshot, QString device, bool withPulp = false);
     void startPulp(PulpInput input, QString device);
     static Image::Pointer copyGeometry(const Image& source);
@@ -42,19 +44,40 @@ private:
     enum class Kind
     {
         WholeCt,
+        AllStructures,
         Teeth,
         TeethAndPulp,
         Pulp
     };
-    void startPython(Image::Pointer snapshot, QString device, Kind kind, LabelMetaData pulp);
-    void submitPython(const QString& program, const QStringList& arguments, const QByteArray& job);
+    struct PythonRequest
+    {
+        QString program;
+        QStringList arguments;
+        QByteArray job;
+    };
+    void startJob(
+        Image::Pointer snapshot,
+        Kind kind,
+        QString device,
+        QString modelDirectory,
+        LabelMetaData pulp
+    );
+    void configureNative(QString modelDirectory, const QString& device);
+    void configurePython(const QString& device);
+    void submitPython();
+    std::vector<LabelMetaData> classLabels() const;
+    bool withPulpCrops() const
+    {
+        return kind_ == Kind::TeethAndPulp || kind_ == Kind::AllStructures;
+    }
     void pythonStopped(QProcess* worker, const QString& error);
     void retirePython();
     void finish(Mask::Pointer mask, QString error);
-    void loadResult(QString path);
+    void loadResult(QString path, bool anatomyStage = false);
     void join();
     void stopProcess(QProcess& process);
     QProcess process_;
+    PythonRequest pythonRequest_;
     QProcess* pythonWorker_ = nullptr; // QObject child, retired on idle or failure.
     QTimer pythonIdle_;
     bool pythonPending_ = false;
@@ -65,6 +88,8 @@ private:
     bool active_ = false;
     bool cancelled_ = false;
     Kind kind_ = Kind::WholeCt;
+    Mask::Pointer anatomy_;
+    std::vector<LabelMetaData> mergedLabels_;
     LabelMetaData pulpLabel_;
     PulpCrops pulpCrops_;
 };
