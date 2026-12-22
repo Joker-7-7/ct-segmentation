@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QSurfaceFormat>
 
 #include <QVTKRenderWindowAdapter.h>
 
@@ -29,7 +30,13 @@ using namespace Dicom::Viewer::Slicer;
 int main(int argc, char* argv[])
 {
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGLRhi);
-    QSurfaceFormat::setDefaultFormat(QVTKRenderWindowAdapter::defaultFormat());
+    auto format = QVTKRenderWindowAdapter::defaultFormat();
+#ifdef Q_OS_MACOS
+    format.setVersion(4, 1); // Highest OpenGL version supported by macOS.
+#else
+    format.setVersion(4, 6);
+#endif
+    QSurfaceFormat::setDefaultFormat(format);
 
     QGuiApplication app(argc, argv);
 
