@@ -289,7 +289,9 @@ namespace
         };
         QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
         deadline.start(30000);
-        job.importToothSegMask(source, path);
+        const auto geometry = DentalInferenceJob::copyGeometry(*source);
+        Check(geometry->GetBufferPointer() == nullptr, "Import copied CT voxels");
+        job.importToothSegMask(geometry, path);
         if (done == false)
         {
             loop.exec();
@@ -300,6 +302,13 @@ namespace
         Check(error.isEmpty() == expectSuccess, "Unexpected import error");
         if (expectSuccess)
         {
+            Check(
+                mask->GetLargestPossibleRegion() == source->GetLargestPossibleRegion() &&
+                    mask->GetSpacing() == source->GetSpacing() &&
+                    mask->GetOrigin() == source->GetOrigin() &&
+                    mask->GetDirection() == source->GetDirection(),
+                "Import changed CT geometry"
+            );
             const auto metadata = job.resultLabels();
             Check(job.isToothSeg(), "Imported mask must follow the tooth merge path");
             Check(metadata.size() == 32, "Missing tooth metadata");
@@ -371,7 +380,7 @@ namespace
                 throw std::runtime_error(error.toStdString());
             }
         };
-        job.importToothSegMask(ct, args[3]);
+        job.importToothSegMask(DentalInferenceJob::copyGeometry(*ct), args[3]);
         wait();
         Check(result && !cancelled && job.isToothSeg(), "Missing tooth mask");
         auto teeth = result;
@@ -537,6 +546,15 @@ int main(int argc, char** argv)
         region.SetSize(size);
         auto source = Image::New();
         source->SetRegions(region);
+        const double ctSpacing[] = { 0.3, 0.4, 0.5 };
+        const double origin[] = { 12, -23, 45 };
+        source->SetSpacing(ctSpacing);
+        source->SetOrigin(origin);
+        auto direction = source->GetDirection();
+        direction[0][0] = direction[1][1] = 0;
+        direction[0][1] = -1;
+        direction[1][0] = 1;
+        source->SetDirection(direction);
         source->Allocate(true);
         auto labels = LabelImage::New();
         labels->CopyInformation(source);

@@ -21,7 +21,8 @@ public:
     void start(Image::Pointer snapshot, QString modelDirectory, QString device);
     void startToothSeg(Image::Pointer snapshot, QString device, bool withPulp = false);
     void startPulp(PulpInput input, QString device);
-    void importToothSegMask(Image::Pointer snapshot, QString path);
+    static Image::Pointer copyGeometry(const Image& source);
+    void importToothSegMask(Image::Pointer geometry, QString path);
     void cancel();
     bool isToothSeg() const
     {
@@ -58,7 +59,7 @@ private:
     QTimer pythonIdle_;
     bool pythonPending_ = false;
     std::unique_ptr<QTemporaryDir> directory_;
-    Image::Pointer source_;
+    Image::ConstPointer geometry_;
     std::thread io_;
     QString processError_;
     bool active_ = false;

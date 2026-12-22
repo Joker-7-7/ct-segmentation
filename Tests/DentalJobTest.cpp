@@ -30,6 +30,8 @@ int main(int argc, char** argv)
             DentalInferenceJob job;
             QEventLoop loop;
             bool finished = false, cancelled = false;
+            const auto initialReferences = input->GetReferenceCount();
+            bool snapshotReleased = false;
             QString error;
             DentalInferenceJob::Mask::Pointer result;
             job.completed = [&](auto mask, auto message, bool wasCancelled) {
@@ -42,6 +44,8 @@ int main(int argc, char** argv)
             job.progress = [&](const QString& message) {
                 if (scenario == 2 && message.contains("Preparing volume"))
                 {
+                    // The writer has joined before the inference process reports progress.
+                    snapshotReleased = input->GetReferenceCount() == initialReferences;
                     job.cancel();
                 }
             };
@@ -76,6 +80,10 @@ int main(int argc, char** argv)
             if ((scenario == 1 || scenario == 2) && (result || cancelled == false))
             {
                 throw std::runtime_error("Cancellation returned a result");
+            }
+            if (scenario == 2 && !snapshotReleased)
+            {
+                throw std::runtime_error("Inference retained the CT snapshot after writing");
             }
             if (scenario == 3)
             {

@@ -38,7 +38,7 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
     {
         const auto index = it.GetIndex();
         int x = static_cast<int>(start[0]);
-        for (const auto& run : it.Get())
+        for (const auto& run : it.Value())
         {
             if (run.second != 0 && requested.count(run.second))
             {

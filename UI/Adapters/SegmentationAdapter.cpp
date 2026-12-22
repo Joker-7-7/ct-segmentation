@@ -736,7 +736,7 @@ void SegmentationAdapter::ImportToothSegMask(QString url)
     emit busyChanged();
     emit dentalChanged();
     Queue([this, path] {
-        DentalInferenceJob::Image::Pointer snapshot;
+        DentalInferenceJob::Image::Pointer geometry;
         SegmentationMask::VTK2ITKFilterType::Pointer source;
         QString error;
         try
@@ -747,11 +747,7 @@ void SegmentationAdapter::ImportToothSegMask(QString url)
                 throw std::runtime_error("No CT volume is available.");
             }
             source = mainScene_->sceneData->vtk2itk;
-            auto copy = itk::ImageDuplicator<DentalInferenceJob::Image>::New();
-            copy->SetInputImage(source->GetOutput());
-            copy->Update();
-            snapshot = copy->GetOutput();
-            snapshot->DisconnectPipeline();
+            geometry = DentalInferenceJob::copyGeometry(*source->GetOutput());
         }
         catch (const std::exception& e)
         {
@@ -759,7 +755,7 @@ void SegmentationAdapter::ImportToothSegMask(QString url)
         }
         QMetaObject::invokeMethod(
             this,
-            [this, snapshot, source, error, path] {
+            [this, geometry, source, error, path] {
                 if (error.isEmpty() == false)
                 {
                     FinishDental(error);
@@ -774,7 +770,7 @@ void SegmentationAdapter::ImportToothSegMask(QString url)
                 dentalSource_ = source;
                 dentalStatus_ = "Importing ToothSeg mask...";
                 emit dentalChanged();
-                dentalJob_->importToothSegMask(snapshot, path);
+                dentalJob_->importToothSegMask(geometry, path);
             },
             Qt::QueuedConnection
         );

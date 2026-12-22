@@ -199,7 +199,15 @@ std::vector<LabelMetaData> DentalInferenceJob::resultLabels() const
     return result;
 }
 
-void DentalInferenceJob::importToothSegMask(Image::Pointer snapshot, QString path)
+DentalInferenceJob::Image::Pointer DentalInferenceJob::copyGeometry(const Image& source)
+{
+    // CopyInformation includes the largest region without sharing the pixel buffer or pipeline.
+    auto geometry = Image::New();
+    geometry->CopyInformation(&source);
+    return geometry;
+}
+
+void DentalInferenceJob::importToothSegMask(Image::Pointer geometry, QString path)
 {
     if (active_)
     {
@@ -208,13 +216,13 @@ void DentalInferenceJob::importToothSegMask(Image::Pointer snapshot, QString pat
     active_ = true;
     cancelled_ = false;
     kind_ = Kind::Teeth;
-    source_ = snapshot;
     processError_.clear();
-    if (snapshot == nullptr || QFileInfo::exists(path) == false)
+    if (geometry == nullptr || QFileInfo::exists(path) == false)
     {
         finish({}, "ToothSeg mask file is missing.");
         return;
     }
+    geometry_ = std::move(geometry);
     loadResult(std::move(path));
 }
 
@@ -229,7 +237,6 @@ void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, 
     kind_ = Kind::WholeCt;
     retirePython();
     processError_.clear();
-    source_ = snapshot;
     try
     {
         QString program = QCoreApplication::applicationDirPath() + "/DentalInference";
@@ -274,6 +281,7 @@ void DentalInferenceJob::start(Image::Pointer snapshot, QString modelDirectory, 
         {
             progress("Preparing CT...");
         }
+        geometry_ = copyGeometry(*snapshot);
         const auto input = directory_->filePath("input.nii"),
                    output = directory_->filePath("output.nii.gz");
         join();
@@ -382,11 +390,7 @@ void DentalInferenceJob::startPython(
             finish({}, "Cannot create a temporary inference directory.");
             return;
         }
-        // The IO thread owns the CT copy until the write completes. Validation needs only
-        // geometry, so release the voxel buffer before loading the networks.
-        source_ = Image::New();
-        source_->CopyInformation(snapshot);
-        source_->SetRegions(snapshot->GetLargestPossibleRegion());
+        geometry_ = copyGeometry(*snapshot);
         const QString input = directory_->filePath("input.nii");
         arguments << "-B" << "-u" << script << "--serve" << "--source" << sourceDirectory << "--cache"
                   << cache;
@@ -557,7 +561,7 @@ void DentalInferenceJob::finish(Mask::Pointer mask, QString error)
     {
         pulpCrops_.clear();
     }
-    source_ = nullptr;
+    geometry_ = nullptr;
     directory_.reset();
     if (completed)
     {
@@ -571,7 +575,7 @@ void DentalInferenceJob::loadResult(QString path)
     {
         progress("Loading segmentation...");
     }
-    const auto source = source_;
+    const auto source = geometry_;
     std::vector<LabelMetaData> metadata;
     try
     {
