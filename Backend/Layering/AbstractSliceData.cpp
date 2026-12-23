@@ -72,7 +72,9 @@ void AbstractSliceData::SliceFromDicom()
     start[axis] = size[axis] / 2;
     size[axis] = 0;
 
-    extractFilter->SetDirectionCollapseToSubmatrix();
+    // The pane and brush use local image axes. A patient rotation can have a singular
+    // 2D submatrix, even when the 3D direction is perfectly valid.
+    extractFilter->SetDirectionCollapseToIdentity();
     extractFilter->SetInput(image);
     extractFilter->SetExtractionRegion(ImageType3D::RegionType(start, size));
     extractFilter->Modified();

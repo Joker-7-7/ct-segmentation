@@ -11,12 +11,14 @@
 #include <vtkImageCast.h>
 #include <vtkImageData.h>
 #include <vtkInteractorStyleTrackballCamera.h>
+#include <vtkMatrix4x4.h>
 #include <vtkNew.h>
 #include <vtkPiecewiseFunction.h>
 #include <vtkRenderer.h>
 #include <vtkStringArray.h>
 #include <vtkVolumeCollection.h>
 
+#include <cmath>
 #include <utility>
 
 SceneVtkData::SceneVtkData() :
@@ -141,7 +143,8 @@ bool SceneVtkData::CheckReader(
     vtkSmartPointer<vtkDICOMReader> reader, vtkSmartPointer<vtkImageReader2> dataSet
 )
 {
-    if (reader->GetErrorCode() == 0 && reader->GetOutput()->GetNumberOfPoints() > 0)
+    const bool valid = reader->GetErrorCode() == 0 && reader->GetOutput()->GetNumberOfPoints() > 0;
+    if (valid)
     {
         dataSet = reader;
     }
@@ -155,9 +158,43 @@ bool SceneVtkData::CheckReader(
     cast->SetInputConnection(dataSet->GetOutputPort());
     cast->SetOutputScalarTypeToFloat();
     cast->Update();
-    vtk2itk = VTK2ITKFilterType::New();
-    vtk2itk->SetInput(cast->GetOutput());
-    vtk2itk->Update();
+    auto* image = cast->GetOutput();
+    if (valid)
+    {
+        // vtk-dicom keeps patient placement separate from the file-native pixel grid.
+        // Set it on the VTK input so subsequent ITK pipeline updates retain it.
+        auto* patient = reader->GetPatientMatrix();
+        if (!patient || std::abs(patient->Determinant()) < 1e-8)
+        {
+            return false;
+        }
+        double direction[9];
+        double origin[3];
+        for (int row = 0; row < 3; ++row)
+        {
+            origin[row] = patient->GetElement(row, 3);
+            const auto spacing = image->GetSpacing()[row];
+            if (!std::isfinite(origin[row]) || !std::isfinite(spacing) || spacing <= 0)
+            {
+                return false;
+            }
+            for (int column = 0; column < 3; ++column)
+            {
+                const double value = patient->GetElement(row, column);
+                if (!std::isfinite(value))
+                {
+                    return false;
+                }
+                direction[3 * row + column] = value;
+            }
+        }
+        image->SetOrigin(origin);
+        image->SetDirectionMatrix(direction);
+    }
+    auto converted = VTK2ITKFilterType::New();
+    converted->SetInput(image);
+    converted->Update();
+    vtk2itk = std::move(converted);
     return true;
 }
 

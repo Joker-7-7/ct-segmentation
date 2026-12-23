@@ -172,6 +172,19 @@ if(SEGMENTATION_BUILD_TESTS)
     target_link_libraries(ToothSegImportTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})
     target_include_directories(ToothSegImportTest PRIVATE ${Boost_INCLUDE_DIR})
     add_test(NAME toothseg-import COMMAND ToothSegImportTest)
+    add_executable(DicomGeometryTest
+        Tests/DicomGeometryTest.cpp
+        Backend/SceneVtkData.cpp
+        Backend/DicomRenderModule/SceneInteractionParameters/LayersConfiguration.cpp
+        Backend/DicomRenderModule/SceneInteractionParameters/Representation.cpp
+        Backend/ThirdParty/String.cpp
+        Backend/Segmentation/InferenceMaskReader.cpp
+        Backend/Segmentation/SegmentationMask.cpp
+        Backend/Segmentation/LabelMeshBuilder.cpp)
+    target_link_libraries(DicomGeometryTest PRIVATE Qt6::Core Qt6::Quick VTK::DICOM
+        ${SEGMENTATION_VTK_LIBRARIES} ${ITK_LIBRARIES})
+    vtk_module_autoinit(TARGETS DicomGeometryTest MODULES ${SEGMENTATION_VTK_LIBRARIES})
+    add_test(NAME dicom-geometry COMMAND DicomGeometryTest)
 endif()
 
 if(APPLE)

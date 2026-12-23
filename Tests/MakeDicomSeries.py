@@ -20,7 +20,8 @@ def write_series(directory):
     ct.Modality = "CT"
     ct.PatientID = "SYNTHETIC"
     ct.Rows, ct.Columns = 550, 550
-    ct.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+    # A quarter turn makes two of the three 2D direction submatrices singular.
+    ct.ImageOrientationPatient = [0, 1, 0, -1, 0, 0]
     ct.PixelSpacing = [1, 1]
     ct.SliceThickness = 1
     ct.PhotometricInterpretation = "MONOCHROME2"
@@ -37,7 +38,7 @@ def write_series(directory):
     for z in range(depth):
         ct.SOPInstanceUID = generate_uid()
         ct.InstanceNumber = z + 1
-        ct.ImagePositionPatient = [0, 0, z]
+        ct.ImagePositionPatient = [12, -23, 45 + z]
         ct.PixelData = b"".join(rows[3*z:3*z + 2*ct.Rows:2])
         ct.save_as(directory / f"{z:03}.dcm", enforce_file_format=True)
 

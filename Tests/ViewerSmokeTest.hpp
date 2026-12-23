@@ -139,10 +139,12 @@ inline void checkSingleDicomFile(const QString& series)
     }
     const auto* image = scene->vtk2itk->GetOutput();
     const SceneVtkData::ImageType3D::SizeType size{ { 550, 550, 1 } };
+    const SceneVtkData::ImageType3D::PointType expected{ { 10, -22, 215 } };
     if (image->GetLargestPossibleRegion().GetSize() != size ||
-        image->GetPixel({ { 1, 2, 0 } }) != 106)
+        image->GetPixel({ { 1, 2, 0 } }) != 106 ||
+        image->TransformIndexToPhysicalPoint<double>({ { 1, 2, 0 } }) != expected)
     {
-        qFatal("Unexpected single-file dimensions, row order or intensity");
+        qFatal("Unexpected single-file geometry, row order or intensity");
     }
 }
 
