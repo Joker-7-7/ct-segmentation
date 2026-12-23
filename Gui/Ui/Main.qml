@@ -38,6 +38,8 @@ ApplicationWindow {
     property var dimensions: [1, 1, 1]
     readonly property var activeLabelDetails: adapter.labels.activeItem
     readonly property bool hasLabel: adapter.ready && adapter.labels.activeLabel !== 0
+    readonly property bool historyShortcutsEnabled: adapter.ready && !adapter.busy && !root.Overlay.overlay.visible && !(activeFocusItem instanceof TextInput) && !(activeFocusItem instanceof TextEdit)
+    readonly property bool showProgress: adapter.projectRunning || adapter.dentalRunning
     property bool discardOnClose: false
 
     function confirmReplacement(action) {
@@ -57,7 +59,7 @@ ApplicationWindow {
     }
 
     onClosing: function (close) {
-        if (adapter.projectRunning) {
+        if (adapter.busy && adapter.ready && !adapter.dentalRunning) {
             close.accepted = false;
         } else if (adapter.modified && !discardOnClose) {
             close.accepted = false;
@@ -84,6 +86,18 @@ ApplicationWindow {
         onSegmentPulp: pulpDialog.open()
     }
 
+    Shortcut {
+        id: undoShortcut
+        sequences: [StandardKey.Undo]
+        enabled: root.historyShortcutsEnabled && adapter.canUndo
+        onActivated: adapter.Undo()
+    }
+    Shortcut {
+        id: redoShortcut
+        sequences: [StandardKey.Redo]
+        enabled: root.historyShortcutsEnabled && adapter.canRedo
+        onActivated: adapter.Redo()
+    }
     Shortcut {
         sequences: [StandardKey.Save]
         enabled: adapter.ready && !adapter.busy && !discardDialog.visible
@@ -258,7 +272,7 @@ ApplicationWindow {
 
     footer: Rectangle {
         color: Theme.panel
-        implicitHeight: adapter.busy && adapter.ready ? 52 : 36
+        implicitHeight: root.showProgress ? 52 : 36
         Rectangle {
             width: parent.width
             height: 1
@@ -270,7 +284,7 @@ ApplicationWindow {
             anchors.rightMargin: 16
             spacing: 10
             Rectangle {
-                visible: !adapter.busy
+                visible: !root.showProgress
                 implicitWidth: 10
                 implicitHeight: 10
                 radius: 5
@@ -278,12 +292,12 @@ ApplicationWindow {
             }
             BusyIndicator {
                 visible: running
-                running: adapter.busy && adapter.ready
+                running: root.showProgress
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
             }
             Label {
-                visible: !adapter.busy
+                visible: !root.showProgress
                 text: !adapter.ready ? qsTr("No study open") : (root.activeLabelDetails.caption ?? qsTr("No label selected"))
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -291,17 +305,17 @@ ApplicationWindow {
                 font.weight: Font.Medium
             }
             Label {
-                visible: root.hasLabel && !adapter.busy
+                visible: root.hasLabel && !root.showProgress
                 color: root.activeLabelDetails.labelVisible ? Theme.secondary : Theme.danger
                 text: !root.activeLabelDetails.labelVisible ? qsTr("Hidden · editing disabled") : adapter.tool === 0 ? qsTr("Navigate") : (adapter.tool === 1 ? qsTr("Brush") : qsTr("Eraser")) + "  ·  " + adapter.brushRadius + qsTr(" vox  ·  Wheel adjusts radius")
             }
             Label {
                 text: !adapter.ready ? "" : adapter.dentalStatus
                 textFormat: Text.PlainText
-                color: adapter.busy ? Theme.bright : Theme.secondary
+                color: root.showProgress ? Theme.bright : Theme.secondary
                 elide: Text.ElideRight
                 Layout.fillWidth: true
-                horizontalAlignment: adapter.busy ? Text.AlignLeft : Text.AlignRight
+                horizontalAlignment: root.showProgress ? Text.AlignLeft : Text.AlignRight
                 ToolTip.visible: statusHover.hovered && truncated
                 ToolTip.text: text
                 HoverHandler {

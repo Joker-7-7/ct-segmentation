@@ -31,6 +31,8 @@
         <file alias="Icons/plus.svg">Gui/Icons/plus.svg</file>
         <file alias="Icons/pointer.svg">Gui/Icons/pointer.svg</file>
         <file alias="Icons/restore.svg">Gui/Icons/restore.svg</file>
+        <file alias="Icons/undo.svg">Gui/Icons/undo.svg</file>
+        <file alias="Icons/redo.svg">Gui/Icons/redo.svg</file>
         <file alias="Icons/right.svg">Gui/Icons/right.svg</file>
         <file alias="Icons/scan.svg">Gui/Icons/scan.svg</file>
         <file alias="Icons/search.svg">Gui/Icons/search.svg</file>

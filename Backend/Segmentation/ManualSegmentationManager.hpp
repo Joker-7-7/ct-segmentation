@@ -2,6 +2,7 @@
 
 #include "LabelMetadataStore.hpp"
 #include "SegmentationMask.hpp"
+#include "SegmentationHistory.hpp"
 #include "LabelRegistry.hpp"
 #include <boost/signals2/signal.hpp>
 
@@ -20,6 +21,7 @@ class ManualSegmentationManager
 {
 public:
     using PixelData = LabelMetadataStore::PixelData;
+    using PulpLayers = std::map<unsigned short, SegmentationMask>;
 
     enum class ProjectionType
     {
@@ -28,7 +30,7 @@ public:
         Axial,
     };
 
-    ManualSegmentationManager();
+    explicit ManualSegmentationManager(std::size_t historyBytes = 64 * 1024 * 1024);
 
     void CreateEmptyMask(SegmentationMask::VTK2ITKFilterType::Pointer reader);
 
@@ -43,7 +45,9 @@ public:
     bool PaintSegment(int y, int z, int x1, int x2, unsigned short value);
 
     void RenderMask();
-    void RemoveLabel(unsigned short label);
+    PulpLayers::node_type RemoveLabel(
+        unsigned short label, SegmentationMask::Changes* changes = nullptr
+    );
     void ClearSurfaces();
     void ClearToothSurfaces();
     void UpdateLabelAppearance();
@@ -61,8 +65,9 @@ public:
 
     SegmentationMask storage;
     // Independent CT-indexed crops, keyed by their editable label ID.
-    std::map<unsigned short, SegmentationMask> pulpLayers;
+    PulpLayers pulpLayers;
     SegmentationMask& ActiveStorage();
     LabelMetadataStore metadata;
     LabelRegistry scene;
+    SegmentationHistory history;
 };

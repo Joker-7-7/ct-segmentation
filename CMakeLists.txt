@@ -154,6 +154,7 @@ if(SEGMENTATION_BUILD_TESTS)
         UI/Adapters/LabelListModel.hpp
         Backend/Segmentation/LabelMetaData.cpp
         Backend/Segmentation/ManualSegmentationManager.cpp
+        Backend/Segmentation/SegmentationHistory.cpp
         Backend/Segmentation/SegmentationMask.cpp
         Backend/Segmentation/LabelMetadataStore.cpp
         Backend/Segmentation/LabelRegistry.cpp

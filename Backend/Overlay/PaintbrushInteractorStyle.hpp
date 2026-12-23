@@ -55,6 +55,7 @@ namespace Backend::Overlay
 
         void ChangeBrushShape();
         void Configure(int shape, double radius, bool erase);
+        void FinishStroke();
         void RefreshLabels();
         boost::signals2::signal<void(int)> radiusStepRequested;
 

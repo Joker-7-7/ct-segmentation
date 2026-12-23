@@ -92,8 +92,7 @@ void BrushPaintContext::PaintSpan2D(
 
             for (auto [a, b] : intervals)
             {
-                strokeChanged_ |=
-                    segmentationManager_->PaintSegment(realY, realZ, a, b, ERASE_VALUE);
+                segmentationManager_->PaintSegment(realY, realZ, a, b, ERASE_VALUE);
                 for (int i = a; i <= b; ++i)
                 {
                     ErasePixel(i, j_proj, slice_);
@@ -122,8 +121,7 @@ void BrushPaintContext::PaintSpan2D(
 
             for (auto [a, b] : intervals)
             {
-                strokeChanged_ |=
-                    segmentationManager_->PaintSegment(realY, realZ, a, b, DRAW_VALUE);
+                segmentationManager_->PaintSegment(realY, realZ, a, b, DRAW_VALUE);
                 for (int i = a; i <= b; ++i)
                 {
                     DrawPixel(i, j_proj, slice_);
@@ -164,7 +162,7 @@ void BrushPaintContext::PaintSpan2D(
                 continue;
             }
 
-            strokeChanged_ |= segmentationManager_->PaintSegment(
+            segmentationManager_->PaintSegment(
                 realY, realZ, realX, realX, eraseMode ? ERASE_VALUE : DRAW_VALUE
             );
 
@@ -226,8 +224,7 @@ void BrushPaintContext::PaintSpan3D(
 
             for (auto [a, b] : intervals)
             {
-                strokeChanged_ |=
-                    segmentationManager_->PaintSegment(realY, realZ, a, b, ERASE_VALUE);
+                segmentationManager_->PaintSegment(realY, realZ, a, b, ERASE_VALUE);
 
                 if (projectionType_ == ManualSegmentationManager::ProjectionType::Axial)
                 {
@@ -272,8 +269,7 @@ void BrushPaintContext::PaintSpan3D(
 
             for (auto [a, b] : intervals)
             {
-                strokeChanged_ |=
-                    segmentationManager_->PaintSegment(realY, realZ, a, b, DRAW_VALUE);
+                segmentationManager_->PaintSegment(realY, realZ, a, b, DRAW_VALUE);
 
                 if (projectionType_ == ManualSegmentationManager::ProjectionType::Axial)
                 {
@@ -330,7 +326,7 @@ void BrushPaintContext::PaintSpan3D(
                 continue;
             }
 
-            strokeChanged_ |= segmentationManager_->PaintSegment(
+            segmentationManager_->PaintSegment(
                 realY, realZ, realX, realX, eraseMode ? ERASE_VALUE : DRAW_VALUE
             );
 

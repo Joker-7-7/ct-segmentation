@@ -35,6 +35,8 @@ namespace UI::Adapters
         Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
         Q_PROPERTY(bool projectRunning READ projectRunning NOTIFY busyChanged)
         Q_PROPERTY(bool modified READ modified NOTIFY modifiedChanged)
+        Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+        Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
         Q_PROPERTY(QUrl projectFile READ projectFile NOTIFY projectFileChanged)
         Q_PROPERTY(bool dentalRunning READ dentalRunning NOTIFY dentalChanged)
         Q_PROPERTY(QString dentalStatus READ dentalStatus NOTIFY dentalChanged)
@@ -47,6 +49,7 @@ namespace UI::Adapters
         void readyChanged();
         void busyChanged();
         void modifiedChanged();
+        void historyChanged();
         void projectFileChanged();
         void brushChanged();
         void volumeOpened(QVariantList dimensions);
@@ -76,6 +79,10 @@ namespace UI::Adapters
         bool busy() const;
         bool projectRunning() const;
         bool modified() const;
+        bool canUndo() const;
+        bool canRedo() const;
+        Q_INVOKABLE void Undo();
+        Q_INVOKABLE void Redo();
         QUrl projectFile() const;
         Q_INVOKABLE void SaveProject(QUrl url);
         Q_INVOKABLE void LoadProject(QUrl url);
@@ -100,7 +107,12 @@ namespace UI::Adapters
 
         std::array<SliceItem*, 3> sliceItems() const;
         void setModified(bool modified);
-        void recordEdit();
+        void updateHistory(SegmentationHistory::State state);
+        void replayHistory(bool undo);
+        void finishStrokes();     // Render thread only.
+        void postEdit();          // Render thread only.
+        QString refreshDisplay(); // Render thread only.
+        void publishLabels(std::vector<LabelMetaData> labels, unsigned short selected);
         void setProjectFile(const QUrl& url);
         void startProject(QUrl url, ProjectAction action);
         void completeProject(const std::shared_ptr<ProjectTask>& task);
@@ -113,7 +125,9 @@ namespace UI::Adapters
             QUrl projectFile = {}
         );
         QVariantList loadStudy(const QString& url, bool directory); // Render thread only.
-        void finishOpen(const QVariantList& dimensions, const QString& error);
+        void finishOpen(
+            const QVariantList& dimensions, const QString& error, SegmentationHistory::State state
+        );
         bool canStartDental() const;
         void beginDental(QString status);
         DentalSource dentalSourceForInput() const; // Render thread only.
@@ -126,7 +140,7 @@ namespace UI::Adapters
         void FinishDental(QString error = {});
         void Queue(Task task);
         void ApplyBrush();
-        void SyncLabels();
+        void SyncLabels(int removedLabel);
         void RefreshSlices(); // Render thread only.
         QPointer<SliceItem> axialSlice_, coronalSlice_, sagittalSlice_;
         QPointer<SceneVtkItem> mainScene_;
@@ -136,7 +150,9 @@ namespace UI::Adapters
         std::vector<boost::signals2::scoped_connection> connections_;
         QThreadPool projectIO_;
         QUrl projectFile_;
-        quint64 editRevision_ = 0;
+        SegmentationHistory::State history_;
+        quint64 savedState_ = 0;
+        quint64 labelRevision_ = 0;
         bool modified_ = false;
         bool projectRunning_ = false;
         bool publishingLabels_ = false;

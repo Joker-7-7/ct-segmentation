@@ -4,14 +4,18 @@
 #include "Backend/Overlay/BrushWatershedPipeline.h"
 #include "Backend/Overlay/PaintbrushInteractorStyle.hpp"
 #include <QCoreApplication>
+#include <vtkActorCollection.h>
 #include <vtkImageData.h>
 #include <vtkPointData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkPolyDataConnectivityFilter.h>
 #include <vtkProperty.h>
+#include <vtkRenderWindow.h>
 #include <vtkShaderProperty.h>
 #include <vtkUniforms.h>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -148,7 +152,9 @@ void CheckToothSurface()
         storage.PaintSegment(y, 13, 6, 8, label);
         storage.PaintSegment(y, 14, 6, 8, label);
     }
-    const auto mesh = LabelMeshBuilder::Build(storage, { label }, { label }).at(label);
+    const auto mesh = LabelMeshBuilder::Build(storage, { label }, { label })
+                          .at(label)
+                          .pieces.at(LabelMeshBuilder::Whole);
     auto components = vtkSmartPointer<vtkPolyDataConnectivityFilter>::New();
     components->SetInputData(mesh);
     components->SetExtractionModeToAllRegions();
@@ -190,8 +196,34 @@ void CheckLabelGroups()
         visibilityChanges == 2 && anatomy.items()[0].isVisible && anatomy.items()[1].isVisible,
         "batch visibility did not restore the full group"
     );
+    const auto both = anatomy.items();
     anatomy.remove(12);
     check(anatomy.activeItem().value("caption") == "Upper Teeth", "stale selection after removal");
+    const auto remaining = anatomy.items();
+    int resets = 0;
+    int updates = 0;
+    QObject::connect(&anatomy, &LabelListModel::modelReset, [&resets] {
+        ++resets;
+    });
+    QObject::connect(&anatomy, &LabelListModel::dataChanged, [&updates] {
+        ++updates;
+    });
+    anatomy.restoreEdit(both, 12);
+    check(
+        anatomy.activeLabel() == 12 && anatomy.items()[0].toothClass == 1,
+        "Undo did not insert the tooth at the original row"
+    );
+    anatomy.setGroupVisible({ 12, 15 }, false);
+    anatomy.restoreEdit(both, 12);
+    check(
+        updates == 2 && anatomy.items()[0].isVisible && anatomy.items()[1].isVisible,
+        "Undo did not refresh the group once"
+    );
+    anatomy.restoreEdit(remaining, 15);
+    check(
+        !resets && anatomy.rowCount() == 1 && anatomy.activeLabel() == 15,
+        "Label history reset the browser or lost the selection"
+    );
     anatomy.add(QColor(0xFD0007));
     anatomy.rename(12, "Upper tooth class 1");
     check(
@@ -201,6 +233,133 @@ void CheckLabelGroups()
     );
     anatomy.clear();
     check(anatomy.activeItem().isEmpty(), "stale active label after reset");
+}
+
+void CheckEditHistory(SegmentationMask::VTK2ITKFilterType::Pointer reader)
+{
+    ManualSegmentationManager manager;
+    manager.CreateEmptyMask(reader);
+    auto& history = manager.history;
+    std::optional<LabelMetadataStore> published;
+    const LabelMetaData red{ 12, "Red", QColor(0xFD0007) };
+    const LabelMetaData green{ 15, "Green", QColor(0x22FE07) };
+    manager.metadata = { { red, green }, green.label };
+    manager.PaintSegment(2, 1, 1, 5, red.label);
+    int strokes = 0;
+    manager.maskChanged.connect([&strokes] {
+        ++strokes;
+    });
+    const auto initial = history.GetState().id;
+
+    history.BeginStroke();
+    manager.PaintSegment(2, 1, -2, 2, green.label);
+    manager.PaintSegment(2, 1, 2, 3, green.label);
+    manager.PaintSegment(3, 2, 6, 12, green.label);
+    history.EndStroke();
+    const auto painted = history.GetState().id;
+    manager.storage.dirtyLabels.clear();
+    check(strokes == 1 && history.Undo(published) && !published, "Stroke did not undo once");
+    check(
+        history.GetState().id == initial && !history.GetState().canUndo &&
+            manager.IsSegmentSet(1, 5, 2, 1, red.label) && manager.IsPixelSet(0, 2, 1, 0) &&
+            manager.IsSegmentSet(0, 7, 3, 2, 0) &&
+            manager.storage.dirtyLabels == std::set<unsigned short>{ red.label, green.label },
+        "Undo lost an overwritten run, a slice or a dirty surface"
+    );
+    history.BeginStroke();
+    manager.PaintSegment(2, 1, 1, 5, red.label);
+    manager.PaintSegment(-1, 1, 0, 3, green.label);
+    history.EndStroke();
+    check(
+        strokes == 1 && history.Redo(published) && history.GetState().id == painted &&
+            manager.IsSegmentSet(0, 3, 2, 1, green.label) &&
+            manager.IsSegmentSet(6, 7, 3, 2, green.label),
+        "A no-op stroke consumed redo or a repeated write lost its final value"
+    );
+    history.BeginStroke();
+    manager.PaintSegment(2, 1, 1, 2, 0);
+    history.EndStroke();
+    const auto erased = history.GetState().id;
+    check(
+        history.Undo(published) && manager.IsSegmentSet(0, 3, 2, 1, green.label) &&
+            history.Redo(published) && manager.IsSegmentSet(1, 2, 2, 1, 0) &&
+            history.Undo(published),
+        "Eraser history is not reversible"
+    );
+
+    history.EditLabels({ red }, green.label);
+    check(
+        !history.GetState().canRedo && history.GetState().id != erased &&
+            manager.IsSegmentSet(0, 3, 2, 1, 0) && manager.IsPixelSet(4, 2, 1, red.label) &&
+            manager.metadata.activeLabel == red.label,
+        "Deleting a label failed to branch or damaged another label"
+    );
+    history.EditLabels({ red, green }, 0);
+    check(
+        history.Undo(published) && published && published->labels.size() == 1 &&
+            history.Undo(published) && published && published->activeLabel == green.label &&
+            manager.IsSegmentSet(0, 3, 2, 1, green.label) &&
+            manager.IsPixelSet(7, 3, 2, green.label),
+        "Reusing a color prevented restoring the original label and voxels"
+    );
+    check(
+        history.Redo(published) && history.Redo(published) &&
+            manager.metadata.activeLabel == green.label && manager.IsPixelSet(0, 2, 1, 0),
+        "Recreated label inherited old voxels"
+    );
+    auto labels = manager.metadata.labels;
+    labels[0].name = "Renamed";
+    history.EditLabels(labels, 0);
+    labels[0].isVisible = labels[1].isVisible = false;
+    history.EditLabels(labels, 0);
+    check(
+        history.Undo(published) && published && published->labels.at(0).name == "Renamed" &&
+            published->labels.at(0).isVisible && published->labels.at(1).isVisible &&
+            history.Undo(published) && published && published->labels.at(0).name == "Red",
+        "Rename and group visibility were not separate atomic steps"
+    );
+    manager.CreateEmptyMask(reader);
+    check(!history.Undo(published) && !history.Redo(published), "History survived a CT change");
+}
+
+void CheckHistoryBudget(SegmentationMask::VTK2ITKFilterType::Pointer reader)
+{
+    ManualSegmentationManager manager(4096);
+    manager.CreateEmptyMask(reader);
+    auto& history = manager.history;
+    std::optional<LabelMetadataStore> published;
+    for (int i = 0; i < 40; ++i)
+    {
+        history.BeginStroke();
+        manager.PaintSegment(0, 0, 0, 7, i % 2 + 1);
+        history.EndStroke();
+    }
+    int retained = 0;
+    while (history.Undo(published))
+    {
+        check(manager.IsSegmentSet(0, 7, 0, 0, retained % 2 + 1), "Partial stroke eviction");
+        ++retained;
+    }
+    check(retained > 0 && retained < 40 && history.Redo(published), "History budget ignored");
+    const auto before = history.GetState().id;
+    history.EditLabels({ { 12, QString(5000, 'x'), QColor(0xFD0007) } }, 0);
+    check(
+        history.GetState().id != before && !history.Undo(published) && !history.Redo(published) &&
+            manager.metadata.labels.size() == 1,
+        "An oversized edit left unsafe history or was dropped"
+    );
+    ManualSegmentationManager tiny(1);
+    tiny.CreateEmptyMask(reader);
+    const auto empty = tiny.history.GetState().id;
+    tiny.history.BeginStroke();
+    tiny.PaintSegment(0, 0, 0, 2, 1);
+    tiny.PaintSegment(1, 0, 0, 2, 1);
+    tiny.history.EndStroke();
+    check(
+        tiny.history.GetState().id != empty && !tiny.history.Undo(published) &&
+            tiny.IsPixelSet(1, 0, 0, 1) && tiny.IsPixelSet(1, 1, 0, 1),
+        "Running out of history space interrupted a stroke"
+    );
 }
 
 void CheckPulpLayer(ManualSegmentationManager& manager)
@@ -216,7 +375,17 @@ void CheckPulpLayer(ManualSegmentationManager& manager)
     layer.mask->SetRegions(SegmentationMask::RLE3Type::RegionType({ { 1, 2, 1 } }, { { 4, 3, 3 } })
     );
     layer.mask->Allocate(true);
+    manager.history.BeginStroke();
     manager.PaintSegment(3, 1, 2, 2, pulp);
+    manager.history.EndStroke();
+    std::optional<LabelMetadataStore> published;
+    manager.metadata.activeLabel = tooth;
+    check(
+        manager.history.Undo(published) && layer.IsPixelSet(2, 3, 1, 0) &&
+            manager.IsPixelSet(2, 3, 1, tooth) && manager.history.Redo(published),
+        "Undo targeted the current selection instead of the edited crop"
+    );
+    manager.metadata.activeLabel = pulp;
     check(
         manager.IsPixelSet(2, 3, 1, pulp) && manager.storage.IsPixelSet(2, 3, 1, tooth),
         "Pulp painting overwrote the tooth"
@@ -247,12 +416,12 @@ void CheckPulpLayer(ManualSegmentationManager& manager)
     }
     manager.scene.sceneRenderer = vtkSmartPointer<vtkRenderer>::New();
     manager.RenderMask();
-    const auto parent = manager.scene.labelActors.at(tooth);
+    const auto parent = manager.scene.labelActors.at(tooth).at(LabelMeshBuilder::Whole);
     check(
         manager.scene.labelActors.count(pulp) && parent->GetProperty()->GetOpacity() < 1,
         "Pulp surface is absent or occluded"
     );
-    const auto canals = manager.scene.labelActors.at(pulp);
+    const auto canals = manager.scene.labelActors.at(pulp).at(LabelMeshBuilder::Whole);
     check(HasHighlight(canals) && !HasHighlight(parent), "Wrong active pulp surface");
     manager.metadata.activeLabel = tooth;
     manager.UpdateLabelAppearance();
@@ -266,13 +435,281 @@ void CheckPulpLayer(ManualSegmentationManager& manager)
     manager.metadata.labels[1].isVisible = false;
     manager.UpdateLabelAppearance();
     check(parent->GetProperty()->GetOpacity() == 1, "Tooth did not regain opacity");
-    manager.RemoveLabel(pulp);
+    manager.history.EditLabels({ manager.metadata.labels.front() }, pulp);
     check(
         manager.pulpLayers.empty() && manager.storage.IsPixelSet(2, 3, 1, tooth),
         "Deleting pulp removed the tooth"
     );
+    check(
+        manager.history.Undo(published) && published && published->labels.at(1).pulpForTooth == 6 &&
+            manager.pulpLayers.at(pulp).IsPixelSet(2, 3, 1, pulp),
+        "Deleting a canal lost the crop or its tooth association"
+    );
+    manager.RenderMask();
+    check(
+        manager.scene.labelActors.count(pulp) &&
+            manager.scene.labelActors.at(tooth).at(LabelMeshBuilder::Whole) == parent &&
+            manager.history.Redo(published) && !manager.scene.labelActors.count(pulp),
+        "Restoring the cropped surface rebuilt the tooth or left a stale actor"
+    );
+    manager.history.Reset();
     manager.ClearSurfaces();
     manager.metadata = saved;
+}
+
+void CheckSurfacePieces()
+{
+    constexpr unsigned short label = 12;
+    ManualSegmentationManager manager;
+    manager.metadata = { { { label, "Bone", QColor(0xFD0007) } }, label };
+    auto& scene = manager.scene;
+    scene.sceneRenderer = vtkSmartPointer<vtkRenderer>::New();
+    auto& mask = manager.storage.mask;
+    mask = SegmentationMask::RLE3Type::New();
+    mask->SetRegions(SegmentationMask::RLE3Type::RegionType({ { 5, 6, 7 } }, { { 176, 176, 176 } })
+    );
+    const double spacing[] = { 0.3, 0.4, 1.5 };
+    mask->SetSpacing(spacing);
+    const double origin[] = { 10.0, -20.0, 30.0 };
+    mask->SetOrigin(origin);
+    auto direction = mask->GetDirection();
+    direction[0][0] = direction[1][1] = 0;
+    direction[0][1] = -1;
+    direction[1][0] = 1;
+    mask->SetDirection(direction);
+    mask->Allocate(true);
+    for (int z = 12; z <= 168; ++z)
+    {
+        for (int y = 12; y <= 168; ++y)
+        {
+            manager.PaintSegment(y, z, 12, 168, label);
+        }
+    }
+    manager.RenderMask();
+    const auto original = scene.labelActors.at(label);
+    check(original.size() > 8, "Large surface was not partitioned");
+    // On the flat -X face, CT index x=11.5 maps to physical y=-16.55.
+    bool checkedFace = false;
+    for (const auto& [tile, actor] : original)
+    {
+        auto* mesh = vtkPolyDataMapper::SafeDownCast(actor->GetMapper())->GetInput();
+        for (vtkIdType i = 0; i < mesh->GetNumberOfPoints(); ++i)
+        {
+            const auto* point = mesh->GetPoint(i);
+            if (point[0] < -15 && point[0] > -25 && point[2] > 110 && point[2] < 130 &&
+                point[1] < 0)
+            {
+                check(
+                    std::abs(point[1] + 16.55) < 0.01 &&
+                        mesh->GetPointData()->GetNormals()->GetComponent(i, 1) < -0.99,
+                    "Tiled mesh lost its physical origin, spacing, direction or outward normal"
+                );
+                checkedFace = true;
+                break;
+            }
+        }
+    }
+    check(checkedFace, "Expected physical face not found");
+    const auto compareFullBuild = [&] {
+        const auto expected = LabelMeshBuilder::Build(manager.storage, { label }).at(label);
+        const auto& current = scene.labelActors.at(label);
+        check(expected.pieces.size() == current.size(), "Missing or stale surface piece");
+        for (const auto& [tile, reference] : expected.pieces)
+        {
+            auto* mapper = vtkPolyDataMapper::SafeDownCast(current.at(tile)->GetMapper());
+            auto* actual = mapper->GetInput();
+            check(
+                actual->GetNumberOfPoints() == reference->GetNumberOfPoints() &&
+                    actual->GetNumberOfCells() == reference->GetNumberOfCells(),
+                "Local and full contour topology differ"
+            );
+            auto* normals = actual->GetPointData()->GetNormals();
+            auto* expectedNormals = reference->GetPointData()->GetNormals();
+            for (vtkIdType i = 0; i < actual->GetNumberOfPoints(); ++i)
+            {
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    check(
+                        std::abs(actual->GetPoint(i)[axis] - reference->GetPoint(i)[axis]) < 0.0001,
+                        "Local surface positions differ from a full rebuild"
+                    );
+                    check(
+                        std::abs(
+                            normals->GetComponent(i, axis) - expectedNormals->GetComponent(i, axis)
+                        ) < 0.001,
+                        "Local normals differ from a full rebuild"
+                    );
+                }
+            }
+        }
+    };
+    // The eraser crosses two tile seams. Undo and redo must invalidate the same neighbors.
+    manager.history.BeginStroke();
+    for (int z = 93; z <= 105; ++z)
+    {
+        for (int y = 92; y <= 104; ++y)
+        {
+            manager.PaintSegment(y, z, 5, 28, 0);
+        }
+    }
+    manager.history.EndStroke();
+    manager.RenderMask();
+    const auto reused = std::count_if(original.begin(), original.end(), [&](const auto& piece) {
+        return scene.labelActors.at(label).at(piece.first) == piece.second;
+    });
+    check(
+        reused > 0 && static_cast<std::size_t>(reused) < original.size(),
+        "The brush rebuilt all or none of the surface"
+    );
+    compareFullBuild();
+    std::optional<LabelMetadataStore> published;
+    check(manager.history.Undo(published), "Cannot undo regional surface edit");
+    manager.RenderMask();
+    compareFullBuild();
+    check(manager.history.Redo(published), "Cannot redo regional surface edit");
+    manager.RenderMask();
+    compareFullBuild();
+    manager.metadata.labels.front().isVisible = false;
+    manager.UpdateLabelAppearance();
+    for (const auto& [tile, actor] : scene.labelActors.at(label))
+    {
+        check(
+            !actor->GetVisibility() && !HasHighlight(actor), "Hidden piece retained its highlight"
+        );
+    }
+    manager.ClearSurfaces();
+    check(scene.sceneRenderer->GetActors()->GetNumberOfItems() == 0, "Surface cleanup left actors");
+
+    // A single voxel normally vanishes during smoothing. When the last larger component is
+    // erased, the full-volume discrete fallback must still find the distant voxel.
+    manager.history.Reset();
+    mask->FillBuffer(0);
+    manager.metadata.labels.front().isVisible = true;
+    manager.PaintSegment(168, 168, 168, 168, label);
+    for (int z = 12; z <= 20; ++z)
+    {
+        for (int y = 12; y <= 20; ++y)
+        {
+            manager.PaintSegment(y, z, 12, 20, label);
+        }
+    }
+    manager.RenderMask();
+    check(!scene.labelActors.at(label).count(LabelMeshBuilder::Whole), "Expected tiled surface");
+    for (int z = 12; z <= 20; ++z)
+    {
+        for (int y = 12; y <= 20; ++y)
+        {
+            manager.PaintSegment(y, z, 12, 20, 0);
+        }
+    }
+    manager.RenderMask();
+    check(
+        scene.labelActors.at(label).count(LabelMeshBuilder::Whole),
+        "Erasing the last smooth region hid a remaining voxel"
+    );
+    manager.PaintSegment(168, 168, 168, 168, 0);
+    manager.RenderMask();
+    check(!scene.labelActors.count(label), "The last erased voxel left a stale actor");
+}
+
+// A repeatable Release workload with a large curved surface and a small edit near its edge.
+// Optional offscreen rendering measures VTK upload and draw separately from mesh generation.
+void BenchmarkBrush(bool render)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto milliseconds = [](Clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    };
+    constexpr int width = 384;
+    constexpr int depth = 288;
+    constexpr unsigned short label = 12;
+    ManualSegmentationManager manager;
+    manager.metadata = { { { label, "Bone", QColor(0xFD0007) } }, label };
+    manager.scene.sceneRenderer = vtkSmartPointer<vtkRenderer>::New();
+    auto& mask = manager.storage.mask;
+    mask = SegmentationMask::RLE3Type::New();
+    mask->SetRegions(SegmentationMask::RLE3Type::SizeType{ { width, width, depth } });
+    mask->Allocate(true);
+    for (int z = 0; z < depth; ++z)
+    {
+        for (int y = 0; y < width; ++y)
+        {
+            const double dy = (y - 192) / 170.0;
+            const double dz = (z - 144) / 130.0;
+            const double r = 1.0 - dy * dy - dz * dz;
+            if (r > 0)
+            {
+                const int dx = static_cast<int>(170 * std::sqrt(r));
+                manager.PaintSegment(y, z, 192 - dx, 192 + dx, label);
+                if (r > 0.15)
+                {
+                    const int inner = static_cast<int>(170 * std::sqrt(r - 0.15));
+                    manager.PaintSegment(y, z, 192 - inner, 192 + inner, 0);
+                }
+            }
+        }
+    }
+    using Style = Backend::Overlay::PaintbrushInteractorStyle;
+    std::array<vtkSmartPointer<Style>, 3> views;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        auto& view = views[axis];
+        view = vtkSmartPointer<Style>::New();
+        view->SetSegmentationManage(&manager);
+        auto rgba = vtkSmartPointer<vtkImageData>::New();
+        rgba->SetDimensions(width, axis == 2 ? width : depth, 1);
+        rgba->AllocateScalars(VTK_UNSIGNED_CHAR, 4);
+        std::fill_n(
+            static_cast<unsigned char*>(rgba->GetScalarPointer()),
+            rgba->GetNumberOfPoints() * 4,
+            100
+        );
+        view->SetData(rgba);
+        view->SetProjectionType(static_cast<ManualSegmentationManager::ProjectionType>(axis));
+        view->SetSlice(axis == 2 ? 144 : 192);
+    }
+    auto start = Clock::now();
+    manager.RenderMask();
+    std::cout << "initial_ms " << milliseconds(start) << std::endl;
+    vtkSmartPointer<vtkRenderWindow> window;
+    if (render)
+    {
+        window = vtkSmartPointer<vtkRenderWindow>::New();
+        window->SetOffScreenRendering(true);
+        window->SetSize(800, 600);
+        window->AddRenderer(manager.scene.sceneRenderer);
+        window->Render();
+        window->WaitForCompletion();
+    }
+    for (int step = 0; step < 6; ++step)
+    {
+        start = Clock::now();
+        manager.history.BeginStroke();
+        for (int y = 176; y <= 208; ++y)
+        {
+            manager.PaintSegment(y, 144, 353, 371, step % 2 ? label : 0);
+        }
+        manager.history.EndStroke();
+        const auto stroke = milliseconds(start);
+        start = Clock::now();
+        manager.RenderMask();
+        const auto mesh = milliseconds(start);
+        start = Clock::now();
+        for (auto& view : views)
+        {
+            view->RefreshLabels();
+        }
+        const auto slices = milliseconds(start);
+        std::cout << "stroke_ms " << stroke << " mesh_ms " << mesh << " slices_ms " << slices;
+        if (window)
+        {
+            start = Clock::now();
+            window->Render();
+            window->WaitForCompletion();
+            std::cout << " render_ms " << milliseconds(start);
+        }
+        std::cout << std::endl;
+    }
 }
 
 int main(int argc, char** argv)
@@ -280,9 +717,15 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     try
     {
+        if (app.arguments().contains("--benchmark-brush"))
+        {
+            BenchmarkBrush(app.arguments().contains("--render"));
+            return 0;
+        }
         CheckPaintSpans();
         CheckWatershedWindows();
         CheckToothSurface();
+        CheckSurfacePieces();
         CheckLabelGroups();
         LabelListModel model;
         check(model.add(QColor("#123456")) == 0, "non-palette color accepted");
@@ -312,6 +755,8 @@ int main(int argc, char** argv)
         auto reader = SegmentationMask::VTK2ITKFilterType::New();
         reader->SetInput(volume);
         reader->Update();
+        CheckEditHistory(reader);
+        CheckHistoryBudget(reader);
         manager.CreateEmptyMask(reader);
         manager.metadata.labels = model.items();
         manager.PaintSegment(-1, 0, 0, 2, red);
@@ -413,7 +858,7 @@ int main(int argc, char** argv)
                 manager.scene.labelActors.count(red) == 0,
             "per-label surfaces"
         );
-        const auto actor = manager.scene.labelActors.at(green);
+        const auto actor = manager.scene.labelActors.at(green).at(LabelMeshBuilder::Whole);
         const auto mesh = vtkPolyDataMapper::SafeDownCast(actor->GetMapper())->GetInput();
         check(mesh && mesh->GetPointData()->GetNormals(), "label mesh has no smooth normals");
         check(
@@ -423,16 +868,18 @@ int main(int argc, char** argv)
         manager.PaintSegment(4, 2, 5, 5, red);
         manager.RenderMask();
         check(
-            manager.scene.labelActors.at(green) == actor && manager.scene.labelActors.count(red),
+            manager.scene.labelActors.at(green).at(LabelMeshBuilder::Whole) == actor &&
+                manager.scene.labelActors.count(red),
             "unchanged label surface was rebuilt"
         );
-        const auto active = manager.scene.labelActors.at(red);
+        const auto active = manager.scene.labelActors.at(red).at(LabelMeshBuilder::Whole);
         check(!active->GetVisibility() && !HasHighlight(active), "Hidden label highlighted");
         manager.metadata.labels[0].isVisible = true;
         manager.UpdateLabelAppearance();
         check(
             active->GetVisibility() && HasHighlight(active) && !HasHighlight(actor) &&
-                manager.scene.labelActors.at(red) == active && manager.storage.dirtyLabels.empty(),
+                manager.scene.labelActors.at(red).at(LabelMeshBuilder::Whole) == active &&
+                manager.storage.dirtyLabels.empty(),
             "Showing the active label did not restore its highlight in place"
         );
         manager.metadata.labels[0].isTooth = true;
@@ -440,26 +887,29 @@ int main(int argc, char** argv)
         check(
             manager.scene.labelActors.count(red) == 0 &&
                 manager.scene.renderedLabels.count(red) == 0 &&
-                manager.scene.labelActors.at(green) == actor,
+                manager.scene.labelActors.at(green).at(LabelMeshBuilder::Whole) == actor,
             "clearing teeth affected a preserved surface or retained the old tooth"
         );
         manager.RenderMask();
         check(
-            manager.scene.labelActors.at(green) == actor &&
-                HasHighlight(manager.scene.labelActors.at(red)),
+            manager.scene.labelActors.at(green).at(LabelMeshBuilder::Whole) == actor &&
+                HasHighlight(manager.scene.labelActors.at(red).at(LabelMeshBuilder::Whole)),
             "Rebuilt tooth lost its highlight or changed another surface"
         );
         manager.PaintSegment(4, 2, 5, 5, 0);
         manager.RenderMask();
         check(
-            manager.scene.labelActors.at(green) == actor &&
+            manager.scene.labelActors.at(green).at(LabelMeshBuilder::Whole) == actor &&
                 manager.scene.labelActors.count(red) == 0,
             "erased label surface was retained"
         );
         model.setVisible(green, false);
         manager.metadata.labels = model.items();
         manager.UpdateLabelAppearance();
-        check(manager.scene.labelActors.at(green)->GetVisibility() == 0, "3D visibility");
+        check(
+            manager.scene.labelActors.at(green).at(LabelMeshBuilder::Whole)->GetVisibility() == 0,
+            "3D visibility"
+        );
         manager.CreateEmptyMask(reader);
         check(
             manager.IsPixelSet(3, 2, 1, 0) && manager.scene.labelActors.empty(),

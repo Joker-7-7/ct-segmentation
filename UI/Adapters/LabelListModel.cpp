@@ -171,8 +171,7 @@ void LabelListModel::remove(int label)
     beginRemoveRows({}, row, row);
     items_.erase(items_.begin() + row);
     endRemoveRows();
-    emit labelRemoved(label);
-    emit labelsChanged();
+    emit labelsChanged(label);
     if (activeLabel_ == label)
     {
         select(items_.empty() ? 0 : items_.front().label);
@@ -196,4 +195,55 @@ void LabelListModel::replace(std::vector<LabelMetaData> items, int selected)
     endResetModel();
     emit labelsChanged();
     emit activeLabelChanged();
+}
+
+void LabelListModel::restoreEdit(std::vector<LabelMetaData> items, int selected)
+{
+    // A history step inserts or removes one row, renames a label or changes visibility.
+    // A model reset here would also reset the browser's search, scroll and collapsed groups.
+    if (items_.size() != items.size())
+    {
+        int row = 0;
+        while (row < rowCount() && row < static_cast<int>(items.size()) &&
+               items_[row].label == items[row].label)
+        {
+            ++row;
+        }
+        if (items.size() > items_.size())
+        {
+            beginInsertRows({}, row, row);
+            items_ = std::move(items);
+            endInsertRows();
+        }
+        else
+        {
+            beginRemoveRows({}, row, row);
+            items_ = std::move(items);
+            endRemoveRows();
+        }
+    }
+    else
+    {
+        int first = -1;
+        int last = -1;
+        for (int row = 0; row < rowCount(); ++row)
+        {
+            if (items_[row].name != items[row].name ||
+                items_[row].isVisible != items[row].isVisible)
+            {
+                if (first < 0)
+                {
+                    first = row;
+                }
+                last = row;
+            }
+        }
+        if (first >= 0)
+        {
+            items_ = std::move(items);
+            emit dataChanged(index(first), index(last), { CaptionRole, VisibilityRole });
+        }
+    }
+    select(selected);
+    emit labelsChanged();
 }

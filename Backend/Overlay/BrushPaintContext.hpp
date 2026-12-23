@@ -28,7 +28,6 @@ namespace Backend::Overlay
         vtkSmartPointer<vtkImageData> copyImageData_ = vtkSmartPointer<vtkImageData>::New();
         int slice_ = 0;
         bool eraseMode = false;
-        bool strokeChanged_ = false;
         BrushWatershedPipeline filterPipeline_;
         PaintbrushSettings settings_;
         ManualSegmentationManager::ProjectionType projectionType_ =

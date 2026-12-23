@@ -49,11 +49,11 @@ public:
     Q_INVOKABLE bool containsColor(QColor color) const;
     void clear();
     void replace(std::vector<LabelMetaData> items, int selected = 0);
+    void restoreEdit(std::vector<LabelMetaData> items, int selected);
 signals:
     void activeLabelChanged();
     void activeItemChanged();
-    void labelsChanged();
-    void labelRemoved(int label);
+    void labelsChanged(int removedLabel = 0);
 
 private:
     int rowFor(int label) const;

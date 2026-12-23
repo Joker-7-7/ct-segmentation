@@ -66,6 +66,14 @@ The layout buttons switch between four equal views and a large 3D view with thre
 
 Use **Active label** to rename, hide or delete the selection. The eye next to a group toggles all its labels.
 
+### Undo and redo
+
+Use the curved arrows next to **Project** or press **Ctrl+Z** and **Ctrl+Y** on Windows (**Command+Z** and **Command+Shift+Z** on macOS). Each brush or eraser drag counts as one step, including strokes across multiple slices. You can also undo adding, deleting, renaming or showing and hiding labels. A group visibility change is one step. Restoring a deleted label also restores its voxels or its separate canal layer.
+
+Saving keeps the history. Returning to the saved state clears the asterisk in the title. A new edit after undo discards the redo steps. History stays in memory for the current session and resets when a CT, project, imported mask or automatic segmentation is successfully applied.
+
+The history has a 64 MiB budget for stored changes. The oldest complete steps expire first. If one edit exceeds the budget, the viewer keeps the edit, clears the history and displays a warning.
+
 ### Saving and resuming a project
 
 1. Open a DICOM folder or file and edit the segmentation. An asterisk in the window title marks unsaved changes.
@@ -192,6 +200,8 @@ To build the tests, add `-DSEGMENTATION_BUILD_TESTS=ON` when configuring CMake, 
 cmake --build out/build/x64-Release
 ctest --test-dir out/build/x64-Release --output-on-failure
 ```
+
+Run `SegmentationLabelsTest --benchmark-brush` in a Release build to time six alternating eraser and brush strokes on a synthetic 384 × 384 × 288 mask. It reports stroke recording, surface generation and slice blending separately. Add `--render` to include an offscreen VTK draw at 800 × 600. This benchmark excludes Qt event delivery and window presentation.
 
 With the ToothSeg environment installed, run the Python checks on synthetic data. The optional native checks use local models. The EndoPlanner check takes the original CT, its ToothSeg mask, a nonempty class ID and a device. It checks cancellation, inference and placement in the CT grid.
 

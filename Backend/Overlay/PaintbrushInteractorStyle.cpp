@@ -119,7 +119,11 @@ void PaintbrushInteractorStyle::OnMouseMove()
 
 void PaintbrushInteractorStyle::OnLeftButtonDown()
 {
-    context_.strokeChanged_ = false;
+    if (!context_.segmentationManager_)
+    {
+        return;
+    }
+    context_.segmentationManager_->history.BeginStroke();
     mode = PaintMode::Draw;
     Paint();
     if (CurrentRenderer)
@@ -130,12 +134,19 @@ void PaintbrushInteractorStyle::OnLeftButtonDown()
 
 void PaintbrushInteractorStyle::OnLeftButtonUp()
 {
-    mode = PaintMode::None;
-    if (context_.strokeChanged_ && context_.segmentationManager_)
+    FinishStroke();
+}
+
+void PaintbrushInteractorStyle::FinishStroke()
+{
+    if (mode == PaintMode::None)
     {
-        context_.segmentationManager_->ActiveStorage().mask->Modified();
-        context_.segmentationManager_->maskChanged();
-        context_.strokeChanged_ = false;
+        return;
+    }
+    mode = PaintMode::None;
+    if (context_.segmentationManager_)
+    {
+        context_.segmentationManager_->history.EndStroke();
     }
 }
 
@@ -228,19 +239,13 @@ void PaintbrushInteractorStyle::SetSegmentationManage(ManualSegmentationManager*
 
 void PaintbrushInteractorStyle::Configure(int shape, double radius, bool erase)
 {
-    if (context_.strokeChanged_ && context_.segmentationManager_)
-    {
-        context_.segmentationManager_->ActiveStorage().mask->Modified();
-        context_.segmentationManager_->maskChanged();
-    }
-    context_.strokeChanged_ = false;
+    FinishStroke();
     if (shape >= 0 && shape < static_cast<int>(PaintbrushSettings::BrushMode::COUNT))
     {
         context_.settings_.SetBrushMode(static_cast<PaintbrushSettings::BrushMode>(shape));
     }
     context_.settings_.SetRadius(radius);
     context_.eraseMode = erase;
-    mode = PaintMode::None;
     cursor_.HideHoverOutline();
 }
 

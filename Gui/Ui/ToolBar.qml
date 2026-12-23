@@ -41,6 +41,7 @@ Rectangle {
             sourceSize: Qt.size(30, 30)
         }
         Controls.Label {
+            visible: root.width >= 1220
             text: qsTr("CT Segmentation")
             font.pixelSize: 16
             font.weight: Font.DemiBold
@@ -102,6 +103,23 @@ Rectangle {
                     text: qsTr("Save project as…")
                     onTriggered: root.saveProjectAs()
                 }
+            }
+        }
+        Row {
+            spacing: 3
+            AppButton {
+                text: qsTr("Undo")
+                symbol: "undo"
+                display: Controls.Button.IconOnly
+                enabled: root.segmentation.ready && !root.segmentation.busy && root.segmentation.canUndo
+                onClicked: root.segmentation.Undo()
+            }
+            AppButton {
+                text: qsTr("Redo")
+                symbol: "redo"
+                display: Controls.Button.IconOnly
+                enabled: root.segmentation.ready && !root.segmentation.busy && root.segmentation.canRedo
+                onClicked: root.segmentation.Redo()
             }
         }
         Item {

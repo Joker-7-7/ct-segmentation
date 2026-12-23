@@ -1,6 +1,9 @@
 #include "ManualSegmentationManager.hpp"
 
-ManualSegmentationManager::ManualSegmentationManager() = default;
+ManualSegmentationManager::ManualSegmentationManager(std::size_t historyBytes) :
+    history(*this, historyBytes)
+{
+}
 
 void ManualSegmentationManager::TransformFromProjectionTo3D(
     const int projectionIJK[3], int* ijk3D, ManualSegmentationManager::ProjectionType projectionType
@@ -28,6 +31,7 @@ void ManualSegmentationManager::TransformFromProjectionTo3D(
 
 void ManualSegmentationManager::CreateEmptyMask(SegmentationMask::VTK2ITKFilterType::Pointer reader)
 {
+    history.Reset();
     ClearSurfaces();
     pulpLayers.clear();
     storage.CreateEmptyMask(reader);
@@ -37,6 +41,7 @@ void ManualSegmentationManager::ClearSurfaces()
 {
     scene.ClearSurfaces();
     storage.dirtyLabels.clear();
+    storage.dirtyBounds = {};
 }
 
 void ManualSegmentationManager::ClearToothSurfaces()
@@ -61,13 +66,17 @@ void ManualSegmentationManager::UpdateLabelAppearance()
     scene.UpdateLabelAppearance(metadata);
 }
 
-void ManualSegmentationManager::RemoveLabel(unsigned short label)
+ManualSegmentationManager::PulpLayers::node_type ManualSegmentationManager::RemoveLabel(
+    unsigned short label, SegmentationMask::Changes* changes
+)
 {
-    if (!pulpLayers.erase(label))
+    auto crop = pulpLayers.extract(label);
+    if (crop.empty())
     {
-        storage.RemoveLabel(label);
+        storage.RemoveLabel(label, changes);
     }
     scene.RemoveLabel(label);
+    return crop;
 }
 
 SegmentationMask& ManualSegmentationManager::ActiveStorage()
@@ -100,7 +109,7 @@ bool ManualSegmentationManager::IsSegmentSet(
 
 bool ManualSegmentationManager::PaintSegment(int y, int z, int x1, int x2, unsigned short value)
 {
-    return ActiveStorage().PaintSegment(y, z, x1, x2, value);
+    return ActiveStorage().PaintSegment(y, z, x1, x2, value, history.StrokeChanges());
 }
 
 std::vector<std::pair<int, int>> ManualSegmentationManager::FindUncoveredIntervalsInLine(

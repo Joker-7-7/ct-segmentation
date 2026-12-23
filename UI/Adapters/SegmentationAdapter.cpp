@@ -76,7 +76,8 @@ struct SegmentationAdapter::ProjectTask
 {
     QUrl url;
     ProjectAction action;
-    quint64 revision;
+    quint64 labelRevision;
+    quint64 stateId = 0;
     DentalSource source;
     QByteArray seriesKey;
     DentalInferenceJob::Image::Pointer geometry;
@@ -121,20 +122,18 @@ SegmentationAdapter::SegmentationAdapter() :
     connect(&labels_, &LabelListModel::labelsChanged, this, &SegmentationAdapter::SyncLabels);
     connect(&labels_, &LabelListModel::activeLabelChanged, this, [this] {
         const auto label = labels_.activeLabel();
-        Queue([this, label] {
-            manager_->metadata.activeLabel = static_cast<unsigned short>(label);
-            manager_->UpdateLabelAppearance();
-        });
+        if (!publishingLabels_)
+        {
+            Queue([this, label] {
+                finishStrokes();
+                manager_->metadata.activeLabel = static_cast<unsigned short>(label);
+                manager_->UpdateLabelAppearance();
+            });
+        }
         if (label == 0)
         {
             setTool(0);
         }
-    });
-    connect(&labels_, &LabelListModel::labelRemoved, this, [this](int label) {
-        Queue([this, label] {
-            manager_->RemoveLabel(static_cast<unsigned short>(label));
-            RefreshSlices();
-        });
     });
 }
 
@@ -258,14 +257,8 @@ void SegmentationAdapter::applyDentalResult(DentalResult result)
     renderAndPublish(std::move(guiMetadata), selected, std::move(summary));
 }
 
-void SegmentationAdapter::renderAndPublish(
-    std::vector<LabelMetaData> guiMetadata,
-    unsigned short selected,
-    QString summary,
-    QUrl projectFile
-)
+QString SegmentationAdapter::refreshDisplay()
 {
-    // From here the mask is committed even if the 3D surface cannot be rebuilt.
     QString displayError;
     try
     {
@@ -283,28 +276,52 @@ void SegmentationAdapter::renderAndPublish(
     {
         displayError = QString::fromUtf8(e.what());
     }
+    return displayError;
+}
+
+void SegmentationAdapter::publishLabels(std::vector<LabelMetaData> labels, unsigned short selected)
+{
+    QScopedValueRollback<bool> publishing(publishingLabels_, true);
+    labels_.replace(std::move(labels), selected);
+    if (!selected)
+    {
+        labels_.select(0);
+    }
+}
+
+void SegmentationAdapter::renderAndPublish(
+    std::vector<LabelMetaData> guiMetadata,
+    unsigned short selected,
+    QString summary,
+    QUrl projectFile
+)
+{
+    // Reset only after committing a replacement. A failed import keeps the old history.
+    manager_->history.Reset();
+    const auto state = manager_->history.GetState();
+    const auto displayError = refreshDisplay();
     QMetaObject::invokeMethod(
         this,
-        [this, metadata = std::move(guiMetadata), displayError, selected, summary, projectFile](
-        ) mutable {
-            {
-                QScopedValueRollback<bool> publishing(publishingLabels_, true);
-                labels_.replace(std::move(metadata), selected);
-                if (!selected)
-                {
-                    labels_.select(0);
-                }
-            }
+        [this,
+         metadata = std::move(guiMetadata),
+         state,
+         displayError,
+         selected,
+         summary,
+         projectFile]() mutable {
+            publishLabels(std::move(metadata), selected);
+            updateHistory(state);
             dentalStatus_ = displayError.isEmpty()
                                 ? summary
                                 : tr("Segmentation applied. Display update failed.");
             if (projectFile.isEmpty())
             {
-                recordEdit();
+                setModified(true);
                 FinishDental();
             }
             else
             {
+                savedState_ = state.id;
                 finishProject(projectFile, {});
             }
             if (!displayError.isEmpty())
@@ -450,17 +467,33 @@ void SegmentationAdapter::RefreshSlices()
     );
 }
 
-void SegmentationAdapter::SyncLabels()
+void SegmentationAdapter::finishStrokes()
 {
-    if (!publishingLabels_)
+    for (auto* item : sliceItems())
     {
-        recordEdit();
+        if (item && item->GetData())
+        {
+            item->GetData()->GetPaintStyle()->FinishStroke();
+        }
     }
+}
+
+void SegmentationAdapter::SyncLabels(int removedLabel)
+{
+    if (publishingLabels_ || !ready_)
+    {
+        return;
+    }
+    // Protect the edit even if the window closes before the next scene update.
+    ++labelRevision_;
+    setModified(true);
     auto snapshot = labels_.items();
-    Queue([this, snapshot = std::move(snapshot)]() mutable {
-        manager_->metadata.labels = std::move(snapshot);
-        manager_->UpdateLabelAppearance();
-        RefreshSlices();
+    Queue([this, snapshot = std::move(snapshot), removedLabel]() mutable {
+        finishStrokes();
+        manager_->history.EditLabels(
+            std::move(snapshot), static_cast<unsigned short>(removedLabel)
+        );
+        postEdit();
     });
 }
 
@@ -557,8 +590,8 @@ void SegmentationAdapter::OpenDicom(QString url, bool directory)
         }
         QMetaObject::invokeMethod(
             this,
-            [this, dimensions, error] {
-                finishOpen(dimensions, error);
+            [this, dimensions, error, state = manager_->history.GetState()] {
+                finishOpen(dimensions, error, state);
             },
             Qt::QueuedConnection
         );
@@ -585,23 +618,7 @@ QVariantList SegmentationAdapter::loadStudy(const QString& url, bool directory)
     manager_->metadata.activeLabel = 0;
     connections_.clear();
     connections_.emplace_back(manager_->maskChanged.connect([this] {
-        QMetaObject::invokeMethod(this, &SegmentationAdapter::recordEdit, Qt::QueuedConnection);
-        try
-        {
-            manager_->RenderMask();
-        }
-        catch (const std::exception& e)
-        {
-            const QString error = QString::fromUtf8(e.what());
-            QMetaObject::invokeMethod(
-                this,
-                [this, error] {
-                    emit errorOccurred(error);
-                },
-                Qt::QueuedConnection
-            );
-        }
-        RefreshSlices();
+        postEdit();
     }));
     QVariantList dimensions;
     const auto size = scene->vtk2itk->GetOutput()->GetLargestPossibleRegion().GetSize();
@@ -630,7 +647,9 @@ QVariantList SegmentationAdapter::loadStudy(const QString& url, bool directory)
     return dimensions;
 }
 
-void SegmentationAdapter::finishOpen(const QVariantList& dimensions, const QString& error)
+void SegmentationAdapter::finishOpen(
+    const QVariantList& dimensions, const QString& error, SegmentationHistory::State state
+)
 {
     busy_ = false;
     ready_ = error.isEmpty();
@@ -646,6 +665,11 @@ void SegmentationAdapter::finishOpen(const QVariantList& dimensions, const QStri
         labels_.clear();
         labels_.add(QColor(0xFD0007));
     }
+    Queue([this, labels = labels_.items(), active = labels_.activeLabel()]() mutable {
+        manager_->metadata = { std::move(labels), static_cast<unsigned short>(active) };
+    });
+    updateHistory(state);
+    savedState_ = state.id;
     setProjectFile({});
     setModified(false);
     emit volumeOpened(dimensions);
@@ -692,10 +716,108 @@ void SegmentationAdapter::setModified(bool modified)
     }
 }
 
-void SegmentationAdapter::recordEdit()
+bool SegmentationAdapter::canUndo() const
 {
-    ++editRevision_;
-    setModified(true);
+    return history_.canUndo;
+}
+
+bool SegmentationAdapter::canRedo() const
+{
+    return history_.canRedo;
+}
+
+void SegmentationAdapter::updateHistory(SegmentationHistory::State state)
+{
+    const bool changed = history_.canUndo != state.canUndo || history_.canRedo != state.canRedo;
+    history_ = state;
+    if (changed)
+    {
+        emit historyChanged();
+    }
+}
+
+void SegmentationAdapter::postEdit()
+{
+    const auto state = manager_->history.GetState();
+    const auto displayError = refreshDisplay();
+    QMetaObject::invokeMethod(
+        this,
+        [this, state, displayError] {
+            setModified(true);
+            updateHistory(state);
+            if (!state.canUndo)
+            {
+                emit errorOccurred(tr("Edit applied. Undo history cleared because the edit "
+                                      "exceeded the memory budget."));
+            }
+            if (!displayError.isEmpty())
+            {
+                emit errorOccurred(tr("Edit applied. Display update failed. ") + displayError);
+            }
+        },
+        Qt::QueuedConnection
+    );
+}
+
+void SegmentationAdapter::Undo()
+{
+    replayHistory(true);
+}
+
+void SegmentationAdapter::Redo()
+{
+    replayHistory(false);
+}
+
+void SegmentationAdapter::replayHistory(bool undo)
+{
+    if (!ready_ || busy_ || !mainScene_ || !(undo ? canUndo() : canRedo()))
+    {
+        return;
+    }
+    busy_ = true;
+    emit busyChanged();
+    Queue([this, undo] {
+        std::optional<LabelMetadataStore> labels;
+        QString error;
+        try
+        {
+            finishStrokes();
+            auto& history = manager_->history;
+            if (undo ? history.Undo(labels) : history.Redo(labels))
+            {
+                const auto displayError = refreshDisplay();
+                if (!displayError.isEmpty())
+                {
+                    error = tr("Edit applied. Display update failed. ") + displayError;
+                }
+            }
+        }
+        catch (const std::exception& e)
+        {
+            error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, state = manager_->history.GetState(), labels = std::move(labels), error](
+            ) mutable {
+                if (labels)
+                {
+                    QScopedValueRollback<bool> publishing(publishingLabels_, true);
+                    labels_.restoreEdit(std::move(labels->labels), labels->activeLabel);
+                }
+                setModified(state.id != savedState_);
+                updateHistory(state);
+                busy_ = false;
+                emit busyChanged();
+                if (!error.isEmpty())
+                {
+                    emit errorOccurred(error);
+                }
+            },
+            Qt::QueuedConnection
+        );
+    });
 }
 
 void SegmentationAdapter::SaveProject(QUrl url)
@@ -723,7 +845,7 @@ void SegmentationAdapter::startProject(QUrl url, ProjectAction action)
     auto task = std::make_shared<ProjectTask>();
     task->action = action;
     task->url = std::move(url);
-    task->revision = editRevision_;
+    task->labelRevision = labelRevision_;
     busy_ = true;
     projectRunning_ = true;
     dentalStatus_ =
@@ -739,6 +861,7 @@ void SegmentationAdapter::startProject(QUrl url, ProjectAction action)
                 throw std::runtime_error("The segmentation no longer belongs to the active CT.");
             }
             task->seriesKey = mainScene_->sceneData->seriesKey;
+            task->stateId = manager_->history.GetState().id;
             if (task->action == ProjectAction::Save)
             {
                 task->project = SegmentationProjectIO::Snapshot(
@@ -786,7 +909,9 @@ void SegmentationAdapter::completeProject(const std::shared_ptr<ProjectTask>& ta
                 QMetaObject::invokeMethod(
                     this,
                     [this, task] {
-                        const bool newerEdits = editRevision_ != task->revision;
+                        savedState_ = task->stateId;
+                        const bool newerEdits =
+                            history_.id != savedState_ || labelRevision_ != task->labelRevision;
                         dentalStatus_ = newerEdits ? tr("Project saved. Newer edits are unsaved.")
                                                    : tr("Project saved.");
                         finishProject(task->url, {}, newerEdits);
@@ -795,7 +920,8 @@ void SegmentationAdapter::completeProject(const std::shared_ptr<ProjectTask>& ta
                 );
                 return;
             }
-            if (editRevision_ != task->revision)
+            if (manager_->history.GetState().id != task->stateId ||
+                labelRevision_ != task->labelRevision)
             {
                 throw std::runtime_error("The segmentation changed while loading the project.");
             }

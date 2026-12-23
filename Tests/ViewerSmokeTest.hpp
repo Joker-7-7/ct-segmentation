@@ -173,6 +173,7 @@ inline void checkImportCancellation(
         window,
         [window, adapter, selected] {
             if (adapter->busy() || adapter->dentalRunning() || !adapter->ready() ||
+                !adapter->canRedo() || adapter->canUndo() || adapter->modified() ||
                 adapter->dentalStatus() != "Cancelled" ||
                 adapter->labels()->activeLabel() != selected)
             {
@@ -185,6 +186,70 @@ inline void checkImportCancellation(
         Qt::SingleShotConnection
     );
     adapter->CancelDentalSegmentation();
+}
+
+inline void checkBrushHistory(
+    QQuickWindow* window,
+    UI::Adapters::SegmentationAdapter* adapter,
+    const QString& series,
+    int shape = 0
+)
+{
+    using UI::Adapters::SegmentationAdapter;
+    if (adapter->modified() || adapter->canUndo() || (shape && !adapter->canRedo()))
+    {
+        qFatal("One undo did not restore the clean project after a brush stroke");
+    }
+    if (shape == static_cast<int>(Backend::Overlay::PaintbrushSettings::BrushMode::COUNT))
+    {
+        qInfo("All brush modes restored the saved state");
+        checkImportCancellation(window, adapter, series);
+        return;
+    }
+    adapter->setBrushShape(shape);
+    adapter->setBrushRadius(4);
+    adapter->setTool(1);
+    // Let the main scene configure the interactor before sending events to the slice.
+    QObject::connect(
+        window,
+        &QQuickWindow::frameSwapped,
+        window,
+        [=] {
+            auto* item = adapter->axialSlice();
+            item->dispatch_async([=](vtkRenderWindow* view, QQuickVtkItem::vtkUserData) {
+                const auto style = item->GetData()->GetPaintStyle();
+                const auto* size = view->GetSize();
+                view->GetInteractor()->SetEventPosition(size[0] / 2, size[1] / 2);
+                style->OnLeftButtonDown();
+                view->GetInteractor()->SetEventPosition(size[0] / 2 + 5, size[1] / 2);
+                style->OnMouseMove();
+                style->OnLeftButtonUp();
+                QMetaObject::invokeMethod(
+                    window,
+                    [=] {
+                        if (!adapter->modified() || !adapter->canUndo() || adapter->canRedo() ||
+                            !window->property("historyShortcutsEnabled").toBool())
+                        {
+                            qFatal("Brush %d did not enable undo", shape);
+                        }
+                        adapter->Undo();
+                        QObject::connect(
+                            adapter,
+                            &SegmentationAdapter::busyChanged,
+                            window,
+                            [=] {
+                                checkBrushHistory(window, adapter, series, shape + 1);
+                            },
+                            Qt::SingleShotConnection
+                        );
+                    },
+                    Qt::QueuedConnection
+                );
+            });
+        },
+        Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection)
+    );
+    window->update();
 }
 
 inline void checkProjectReload(
@@ -206,14 +271,62 @@ inline void checkProjectReload(
         &SegmentationAdapter::busyChanged,
         window,
         [window, adapter, series, selected, temp] {
-            if (adapter->modified() || adapter->busy() || !adapter->ready() ||
-                adapter->labels()->activeLabel() != selected ||
+            if (adapter->modified() || adapter->busy() || !adapter->ready() || adapter->canUndo() ||
+                adapter->canRedo() || adapter->labels()->activeLabel() != selected ||
                 adapter->labels()->activeItem().value("caption") != "Saved label")
             {
                 qFatal("Project load did not restore the selected label");
             }
             qInfo("Synthetic segmentation project restored");
-            checkImportCancellation(window, adapter, series);
+            checkBrushHistory(window, adapter, series);
+        },
+        Qt::SingleShotConnection
+    );
+}
+
+// The failed load must leave the deletion undoable. Cross the saved state in both directions.
+inline void checkProjectHistory(
+    QQuickWindow* window,
+    UI::Adapters::SegmentationAdapter* adapter,
+    const QString& series,
+    const std::shared_ptr<QTemporaryDir>& temp,
+    int selected,
+    int step = 0
+)
+{
+    using UI::Adapters::SegmentationAdapter;
+    const bool restored = step % 2 != 0;
+    if (adapter->busy() || !adapter->canUndo() || adapter->canRedo() != restored ||
+        adapter->modified() == restored ||
+        adapter->labels()->activeLabel() != (restored ? selected : 0) ||
+        (restored && adapter->labels()->activeItem().value("caption") != "Saved label"))
+    {
+        qFatal("Incorrect undo/redo or saved state at step %d", step);
+    }
+    if (step == 3)
+    {
+        qInfo("Undo and redo crossed the saved project state");
+        adapter->labels()->rename(selected, "Unsaved branch");
+        checkProjectReload(window, adapter, series, temp, selected);
+        return;
+    }
+    auto* context = QQmlEngine::contextForObject(window);
+    auto* shortcut = context->objectForName(restored ? "redoShortcut" : "undoShortcut");
+    if (!shortcut || !shortcut->property("enabled").toBool() ||
+        !QMetaObject::invokeMethod(shortcut, "activated"))
+    {
+        qFatal("QML history shortcut unavailable at step %d", step);
+    }
+    if (!adapter->busy() || window->close())
+    {
+        qFatal("The viewer allowed closing during a history command");
+    }
+    QObject::connect(
+        adapter,
+        &SegmentationAdapter::busyChanged,
+        window,
+        [window, adapter, series, temp, selected, step] {
+            checkProjectHistory(window, adapter, series, temp, selected, step + 1);
         },
         Qt::SingleShotConnection
     );
@@ -227,7 +340,8 @@ inline void checkProjectRoundTrip(
     const auto temp = std::make_shared<QTemporaryDir>();
     const auto url = QUrl::fromLocalFile(temp->filePath("synthetic.ctseg"));
     const auto selected = adapter->labels()->activeLabel();
-    if (!temp->isValid() || adapter->modified() || !selected)
+    if (!temp->isValid() || adapter->modified() || !selected || adapter->canUndo() ||
+        adapter->canRedo())
     {
         qFatal("Invalid initial project state");
     }
@@ -235,6 +349,7 @@ inline void checkProjectRoundTrip(
     auto* context = QQmlEngine::contextForObject(window);
     auto* discard = context ? context->objectForName("discardDialog") : nullptr;
     if (window->close() || !discard || !discard->property("visible").toBool() ||
+        window->property("historyShortcutsEnabled").toBool() ||
         !QMetaObject::invokeMethod(discard, "reject") || !adapter->modified())
     {
         qFatal("Cancelling window close did not protect unsaved edits");
@@ -249,7 +364,8 @@ inline void checkProjectRoundTrip(
         &SegmentationAdapter::busyChanged,
         window,
         [window, adapter, series, selected, url, temp] {
-            if (adapter->modified() || adapter->busy() || adapter->projectFile() != url)
+            if (adapter->modified() || adapter->busy() || adapter->projectFile() != url ||
+                !adapter->canUndo() || adapter->canRedo())
             {
                 qFatal("Project save did not finish");
             }
@@ -275,7 +391,7 @@ inline void checkProjectRoundTrip(
                     {
                         qFatal("Failed load lost pending edits or project path");
                     }
-                    checkProjectReload(window, adapter, series, temp, selected);
+                    checkProjectHistory(window, adapter, series, temp, selected);
                 },
                 Qt::SingleShotConnection
             );

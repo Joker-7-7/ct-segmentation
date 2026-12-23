@@ -123,7 +123,7 @@ namespace
         storage.CreateEmptyMask(scene->vtk2itk);
         Check(storage.PaintSegment(2, 1, 1, 1, 7), "Cannot paint landmark");
         const auto surfaces = LabelMeshBuilder::Build(storage, { 7 }, {}, true);
-        const auto* center = surfaces.at(7)->GetCenter();
+        const auto* center = surfaces.at(7).pieces.at(LabelMeshBuilder::Whole)->GetCenter();
         for (int axis = 0; axis < 3; ++axis)
         {
             Check(std::abs(center[axis] - expected[axis]) < 0.01, "Misplaced 3D landmark");

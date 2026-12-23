@@ -1,5 +1,6 @@
 #pragma once
 #include "SegmentationMask.hpp"
+#include "LabelMeshBuilder.hpp"
 #include "LabelMetadataStore.hpp"
 #include <vtkRenderer.h>
 #include <vtkActor.h>
@@ -20,6 +21,7 @@ public:
     void RemoveLabel(unsigned short label);
     void UpdateLabelAppearance(const LabelMetadataStore& metadata);
     vtkSmartPointer<vtkRenderer> sceneRenderer;
-    std::map<unsigned short, vtkSmartPointer<vtkActor>> labelActors;
+    using Actors = std::map<LabelMeshBuilder::Tile, vtkSmartPointer<vtkActor>>;
+    std::map<unsigned short, Actors> labelActors;
     std::set<unsigned short> renderedLabels;
 };

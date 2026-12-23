@@ -2,6 +2,7 @@
 #include <itkImageRegionIterator.h>
 #include <algorithm>
 #include <cstdint>
+#include <new>
 
 namespace
 {
@@ -18,9 +19,28 @@ namespace
     }
 }
 
+void SegmentationMask::Bounds::Include(const Bounds& other)
+{
+    if (other.Empty())
+    {
+        return;
+    }
+    if (Empty())
+    {
+        *this = other;
+        return;
+    }
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        low[axis] = std::min(low[axis], other.low[axis]);
+        high[axis] = std::max(high[axis], other.high[axis]);
+    }
+}
+
 void SegmentationMask::CreateEmptyMask(VTK2ITKFilterType::Pointer reader)
 {
     dirtyLabels.clear();
+    dirtyBounds = {};
     maskReader = reader;
     ImageType3D::RegionType region = reader->GetOutput()->GetLargestPossibleRegion();
 
@@ -34,7 +54,57 @@ void SegmentationMask::CreateEmptyMask(VTK2ITKFilterType::Pointer reader)
     mask->SetDirection(reader->GetOutput()->GetDirection());
 }
 
-void SegmentationMask::RemoveLabel(unsigned short label)
+void SegmentationMask::Changes::Discard()
+{
+    rows.clear();
+    labels.clear();
+    discarded = true;
+}
+
+void SegmentationMask::Changes::Touch(unsigned short label)
+{
+    if (!discarded && label)
+    {
+        try
+        {
+            if (labels.insert(label).second)
+            {
+                bytes += sizeof(label) + 4 * sizeof(void*);
+            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            Discard();
+        }
+    }
+}
+
+void SegmentationMask::Changes::Record(int y, int z, const RLLine& line)
+{
+    if (discarded)
+    {
+        return;
+    }
+    try
+    {
+        if (rows.try_emplace({ y, z }, line).second)
+        {
+            // Include estimated tree node overhead in the retained payload budget.
+            bytes += sizeof(decltype(rows)::value_type) + 4 * sizeof(void*) +
+                     line.size() * sizeof(RLSegment);
+            if (bytes > limit)
+            {
+                Discard();
+            }
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        Discard();
+    }
+}
+
+void SegmentationMask::RemoveLabel(unsigned short label, Changes* changes)
 {
     if (mask)
     {
@@ -43,17 +113,34 @@ void SegmentationMask::RemoveLabel(unsigned short label)
         for (it.GoToBegin(); it.IsAtEnd() == false; ++it)
         {
             auto& line = buffer->GetPixel(it.GetIndex());
-            RLLine compact;
-            compact.reserve(line.size());
+            if (std::none_of(line.begin(), line.end(), [label](const auto& run) {
+                    return run.second == label;
+                }))
+            {
+                continue;
+            }
+            if (changes)
+            {
+                changes->Record(it.GetIndex()[0], it.GetIndex()[1], line);
+                changes->Touch(label);
+            }
+            std::size_t count = 0;
             for (auto run : line)
             {
                 if (run.second == label)
                 {
                     run.second = 0;
                 }
-                AppendRun(compact, run);
+                if (count && line[count - 1].second == run.second)
+                {
+                    line[count - 1].first += run.first;
+                }
+                else
+                {
+                    line[count++] = run;
+                }
             }
-            line.swap(compact);
+            line.resize(count);
         }
         mask->Modified();
     }
@@ -170,7 +257,9 @@ bool SegmentationMask::IsSegmentSet(int x1, int x2, int y, int z, unsigned short
     return true;
 }
 
-bool SegmentationMask::PaintSegment(int y, int z, int x1, int x2, unsigned short value)
+bool SegmentationMask::PaintSegment(
+    int y, int z, int x1, int x2, unsigned short value, Changes* changes
+)
 {
     if (mask == nullptr)
     {
@@ -210,6 +299,10 @@ bool SegmentationMask::PaintSegment(int y, int z, int x1, int x2, unsigned short
     bool changed = false;
     std::set<unsigned short> pending;
     const auto markDirty = [&](unsigned short label) {
+        if (changes)
+        {
+            changes->Touch(label);
+        }
         if (label != 0 && dirtyLabels.count(label) == 0)
         {
             pending.insert(label);
@@ -262,6 +355,13 @@ bool SegmentationMask::PaintSegment(int y, int z, int x1, int x2, unsigned short
     // Allocate before invalidating iterators. The remaining operations transfer existing nodes
     // and move pairs of unsigned shorts within the reserved row.
     line.reserve(line.size() - (end - first) + replacement.size());
+    const Bounds span{ { x1, y, z }, { x2, y, z } };
+    dirtyBounds.Include(span);
+    if (changes)
+    {
+        changes->Record(y, z, line);
+        changes->bounds.Include(span);
+    }
     const auto insertAt = line.erase(line.begin() + first, line.begin() + end);
     line.insert(insertAt, replacement.begin(), replacement.end());
     dirtyLabels.merge(pending);

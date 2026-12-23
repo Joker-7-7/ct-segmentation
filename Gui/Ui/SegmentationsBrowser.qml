@@ -382,7 +382,7 @@ Rectangle {
     NoticeDialog {
         id: deleteDialog
         title: qsTr("Delete label")
-        message: qsTr("Delete “%1” and all its voxels? This cannot be undone.").arg(root.active.caption || "")
+        message: qsTr("Delete “%1” and all its voxels?").arg(root.active.caption || "")
         acceptText: qsTr("Delete")
         onAccepted: root.labels.remove(root.labels.activeLabel)
     }

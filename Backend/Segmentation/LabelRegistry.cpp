@@ -4,6 +4,7 @@
 #include <vtkProperty.h>
 #include <vtkShaderProperty.h>
 #include <vtkUniforms.h>
+#include <algorithm>
 
 namespace
 {
@@ -51,23 +52,49 @@ void LabelRegistry::RenderMask(
     }
     if (requested.empty())
     {
+        UpdateLabelAppearance(metadata);
         return;
     }
 
     std::set<unsigned short> buildLabels;
     std::set<unsigned short> teeth;
+    std::set<unsigned short> tiledLabels;
     for (const auto& label : labels)
     {
         if (requested.count(label.label) && !label.pulpForTooth)
         {
             buildLabels.insert(label.label);
+            const auto existing = labelActors.find(label.label);
+            if (existing != labelActors.end() && !existing->second.count(LabelMeshBuilder::Whole))
+            {
+                tiledLabels.insert(label.label);
+            }
             if (label.isTooth)
             {
                 teeth.insert(label.label);
             }
         }
     }
-    auto meshes = LabelMeshBuilder::Build(storage, buildLabels, teeth);
+    auto meshes = LabelMeshBuilder::Build(storage, buildLabels, teeth, false, tiledLabels);
+    // Erasing the last smooth piece may leave isolated voxels elsewhere. Only a full
+    // contour can decide whether to switch the entire label to the discrete fallback.
+    for (const auto label : tiledLabels)
+    {
+        const auto update = meshes.find(label);
+        if (update == meshes.end() || !update->second.pieces.empty() ||
+            update->second.replacedTiles.Empty())
+        {
+            continue;
+        }
+        const auto& current = labelActors.at(label);
+        if (std::all_of(current.begin(), current.end(), [&](const auto& piece) {
+                return update->second.Replaces(piece.first);
+            }))
+        {
+            meshes.erase(update);
+            meshes.merge(LabelMeshBuilder::Build(storage, { label }, teeth));
+        }
+    }
     for (const auto& [id, layer] : pulpLayers)
     {
         if (requested.count(id))
@@ -75,33 +102,51 @@ void LabelRegistry::RenderMask(
             meshes.merge(LabelMeshBuilder::Build(layer, { id }, {}, true));
         }
     }
-    std::map<unsigned short, vtkSmartPointer<vtkActor>> rebuilt;
-    for (const auto& entry : meshes)
+    std::map<unsigned short, Actors> rebuilt;
+    for (const auto& [label, update] : meshes)
     {
-        auto mapper = vtkSmartPointer<vtkPolyDataMapper>::New();
-        mapper->SetInputData(entry.second);
-        mapper->ScalarVisibilityOff();
-        auto actor = vtkSmartPointer<vtkActor>::New();
-        actor->SetMapper(mapper);
-        actor->GetProperty()->SetInterpolationToPhong();
-        actor->GetShaderProperty()->AddFragmentShaderReplacement(
-            "//VTK::Light::Impl", true, labelLighting, false
-        );
-        rebuilt.emplace(entry.first, actor);
+        for (const auto& [tile, piece] : update.pieces)
+        {
+            auto mapper = vtkSmartPointer<vtkPolyDataMapper>::New();
+            mapper->SetInputData(piece);
+            mapper->ScalarVisibilityOff();
+            auto actor = vtkSmartPointer<vtkActor>::New();
+            actor->SetMapper(mapper);
+            actor->GetProperty()->SetInterpolationToPhong();
+            actor->GetShaderProperty()->AddFragmentShaderReplacement(
+                "//VTK::Light::Impl", true, labelLighting, false
+            );
+            rebuilt[label].emplace(tile, actor);
+        }
     }
     for (const auto label : requested)
     {
-        const auto old = labelActors.find(label);
-        if (old != labelActors.end())
+        auto& current = labelActors[label];
+        const auto update = meshes.find(label);
+        for (auto it = current.begin(); it != current.end();)
         {
-            sceneRenderer->RemoveActor(old->second);
-            labelActors.erase(old);
+            if (update == meshes.end() || update->second.Replaces(it->first))
+            {
+                sceneRenderer->RemoveActor(it->second);
+                it = current.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
         }
         const auto next = rebuilt.find(label);
         if (next != rebuilt.end())
         {
-            sceneRenderer->AddActor(next->second);
-            labelActors.emplace(label, next->second);
+            for (const auto& [tile, actor] : next->second)
+            {
+                sceneRenderer->AddActor(actor);
+            }
+            current.merge(next->second);
+        }
+        if (current.empty())
+        {
+            labelActors.erase(label);
         }
     }
     for (const auto& label : labels)
@@ -112,9 +157,11 @@ void LabelRegistry::RenderMask(
         }
     }
     dirtyLabels.clear();
+    storage.dirtyBounds = {};
     for (auto& entry : pulpLayers)
     {
         entry.second.dirtyLabels.clear();
+        entry.second.dirtyBounds = {};
     }
     UpdateLabelAppearance(metadata);
     if (firstSurface && labelActors.empty() == false)
@@ -129,7 +176,10 @@ void LabelRegistry::ClearSurfaces()
     {
         for (const auto& entry : labelActors)
         {
-            sceneRenderer->RemoveActor(entry.second);
+            for (const auto& [tile, actor] : entry.second)
+            {
+                sceneRenderer->RemoveActor(actor);
+            }
         }
     }
     labelActors.clear();
@@ -151,18 +201,24 @@ void LabelRegistry::UpdateLabelAppearance(const LabelMetadataStore& metadata)
         const auto actor = labelActors.find(item.label);
         if (actor != labelActors.end() && item.toothClass)
         {
-            actor->second->GetProperty()->SetOpacity(
-                visiblePulp.count(item.toothClass) ? 0.2 : 1.0
-            );
+            for (const auto& [tile, piece] : actor->second)
+            {
+                piece->GetProperty()->SetOpacity(visiblePulp.count(item.toothClass) ? 0.2 : 1.0);
+            }
         }
     }
     for (const auto& entry : labelActors)
     {
         const auto color = metadata.ColorFor(entry.first);
-        entry.second->SetVisibility(color.a != 0);
-        entry.second->GetProperty()->SetColor(color.r / 255.0, color.g / 255.0, color.b / 255.0);
-        auto* uniforms = entry.second->GetShaderProperty()->GetFragmentCustomUniforms();
-        uniforms->SetUniformi("labelSelected", color.a != 0 && entry.first == metadata.activeLabel);
+        for (const auto& [tile, actor] : entry.second)
+        {
+            actor->SetVisibility(color.a != 0);
+            actor->GetProperty()->SetColor(color.r / 255.0, color.g / 255.0, color.b / 255.0);
+            auto* uniforms = actor->GetShaderProperty()->GetFragmentCustomUniforms();
+            uniforms->SetUniformi(
+                "labelSelected", color.a != 0 && entry.first == metadata.activeLabel
+            );
+        }
     }
 }
 
@@ -173,7 +229,10 @@ void LabelRegistry::RemoveLabel(unsigned short label)
     {
         if (sceneRenderer)
         {
-            sceneRenderer->RemoveActor(it->second);
+            for (const auto& [tile, actor] : it->second)
+            {
+                sceneRenderer->RemoveActor(actor);
+            }
         }
         labelActors.erase(it);
     }
