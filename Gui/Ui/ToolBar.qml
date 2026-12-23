@@ -18,6 +18,9 @@ Rectangle {
     readonly property string deviceName: useGpu ? "RTX (CUDA)" : "CPU"
     signal openFolder
     signal openFile
+    signal saveProject
+    signal saveProjectAs
+    signal loadProject
     signal importMask
     signal segmentAll
     signal segmentVolume
@@ -74,6 +77,30 @@ Rectangle {
                     icon.source: Theme.icon("import")
                     enabled: root.segmentation.ready && !root.segmentation.busy
                     onTriggered: root.importMask()
+                }
+            }
+        }
+        AppButton {
+            text: qsTr("Project")
+            symbol: "study"
+            hasMenu: true
+            enabled: root.segmentation.ready && !root.segmentation.busy
+            selected: projectMenu.visible
+            onClicked: projectMenu.open()
+            AppMenu {
+                id: projectMenu
+                Controls.MenuItem {
+                    text: qsTr("Load project…")
+                    onTriggered: root.loadProject()
+                }
+                Controls.MenuSeparator {}
+                Controls.MenuItem {
+                    text: qsTr("Save project")
+                    onTriggered: root.saveProject()
+                }
+                Controls.MenuItem {
+                    text: qsTr("Save project as…")
+                    onTriggered: root.saveProjectAs()
                 }
             }
         }

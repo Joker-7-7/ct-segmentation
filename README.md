@@ -64,7 +64,17 @@ Open `Segmentation.app` on macOS or run `Segmentation.exe` on Windows.
 
 The layout buttons switch between four equal views and a large 3D view with three slices. Use the expand button in any view to focus on it. Press **Esc** to restore the previous layout.
 
-Use **Active label** to rename, hide or delete the selection. The eye next to a group toggles all its labels. Opening another volume resets the labels. Project saving and segmentation export are not implemented yet.
+Use **Active label** to rename, hide or delete the selection. The eye next to a group toggles all its labels.
+
+### Saving and resuming a project
+
+1. Open a DICOM folder or file and edit the segmentation. An asterisk in the window title marks unsaved changes.
+2. Choose **Project → Save project** (Ctrl+S on Windows or Command+S on macOS) and select a local `.ctseg` file. Subsequent saves update that file. Use **Save project as…** to keep a separate copy before running another segmentation.
+3. To resume, open the same DICOM series first, then choose **Project → Load project…**. A single slice and its full series are different inputs. You can move the DICOM files without changing their identifiers. No model files are required to resume editing.
+
+The project contains label names, colors, visibility, selection, tooth classes, manual edits and independent pulp and canal layers. It keeps the original CT external. The reader checks the DICOM identifiers and frame order, the physical grid and the integrity of each mask before replacing the current segmentation. A failed save preserves the previous project. Opening another volume, loading a project or closing the window prompts you to discard unsaved changes or cancel.
+
+Version 1 uses a compact JSON manifest on the first line and a sequence of compressed NIfTI masks. The main mask stores palette IDs. Each canal label in manifest order has a binary crop with its own physical origin. Each member starts with its decimal byte length and a newline, followed by the gzip data and a 32-byte SHA-256 digest of the manifest and all length lines and payloads so far. The project is unencrypted. Treat segmentation data and user-entered names as sensitive. Standalone segmentation export is not implemented.
 
 ### Automatic segmentation
 

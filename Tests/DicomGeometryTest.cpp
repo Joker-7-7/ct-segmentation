@@ -104,6 +104,11 @@ namespace
 
         vtkNew<SceneVtkData> scene;
         Check(scene->OpenDirectory(directory.path()), "Cannot open synthetic CT");
+        const auto key = scene->seriesKey;
+        Check(
+            !key.isEmpty() && scene->OpenDirectory(directory.path()) && scene->seriesKey == key,
+            "Missing or unstable series identity"
+        );
         const auto* image = scene->vtk2itk->GetOutput();
         const Image::IndexType voxel{ { 1, 2, 1 } };
         const Image::PointType expected = rotated ? Image::PointType{ { 11.2, -22.7, 46.5 } }
@@ -134,6 +139,10 @@ namespace
             "Cannot open middle CT slice"
         );
         image = scene->vtk2itk->GetOutput();
+        Check(
+            !scene->seriesKey.isEmpty() && scene->seriesKey != key,
+            "A single slice must not match the entire series"
+        );
         const Image::IndexType pixel{ { 1, 2, 0 } };
         Check(image->GetPixel(pixel) == 101 - 1024, "Unexpected single-file intensity");
         Check(

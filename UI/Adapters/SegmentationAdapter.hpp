@@ -8,6 +8,8 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QThreadPool>
+#include <QUrl>
 #include <QVariantList>
 
 #include <boost/signals2/connection.hpp>
@@ -31,6 +33,9 @@ namespace UI::Adapters
         Q_PROPERTY(LabelListModel* labels READ labels CONSTANT)
         Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
         Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+        Q_PROPERTY(bool projectRunning READ projectRunning NOTIFY busyChanged)
+        Q_PROPERTY(bool modified READ modified NOTIFY modifiedChanged)
+        Q_PROPERTY(QUrl projectFile READ projectFile NOTIFY projectFileChanged)
         Q_PROPERTY(bool dentalRunning READ dentalRunning NOTIFY dentalChanged)
         Q_PROPERTY(QString dentalStatus READ dentalStatus NOTIFY dentalChanged)
         Q_PROPERTY(int tool READ tool WRITE setTool NOTIFY brushChanged)
@@ -41,6 +46,8 @@ namespace UI::Adapters
         void dentalChanged();
         void readyChanged();
         void busyChanged();
+        void modifiedChanged();
+        void projectFileChanged();
         void brushChanged();
         void volumeOpened(QVariantList dimensions);
         void errorOccurred(QString message);
@@ -67,6 +74,11 @@ namespace UI::Adapters
         LabelListModel* labels();
         bool ready() const;
         bool busy() const;
+        bool projectRunning() const;
+        bool modified() const;
+        QUrl projectFile() const;
+        Q_INVOKABLE void SaveProject(QUrl url);
+        Q_INVOKABLE void LoadProject(QUrl url);
         int tool() const;
         int brushShape() const;
         int brushRadius() const;
@@ -79,8 +91,27 @@ namespace UI::Adapters
         using DentalSource = SegmentationMask::VTK2ITKFilterType::Pointer;
         using SliceItem = Dicom::Viewer::Slicer::AbstractSliceItem;
         struct DentalResult;
+        struct ProjectTask;
+        enum class ProjectAction
+        {
+            Save,
+            Load
+        };
 
         std::array<SliceItem*, 3> sliceItems() const;
+        void setModified(bool modified);
+        void recordEdit();
+        void setProjectFile(const QUrl& url);
+        void startProject(QUrl url, ProjectAction action);
+        void completeProject(const std::shared_ptr<ProjectTask>& task);
+        void reportProjectError(const QString& error);
+        void finishProject(const QUrl& file, const QString& error, bool newerEdits = false);
+        void renderAndPublish(
+            std::vector<LabelMetaData> labels,
+            unsigned short selected,
+            QString summary,
+            QUrl projectFile = {}
+        );
         QVariantList loadStudy(const QString& url, bool directory); // Render thread only.
         void finishOpen(const QVariantList& dimensions, const QString& error);
         bool canStartDental() const;
@@ -103,6 +134,12 @@ namespace UI::Adapters
         // Styles retain the manager until their VTK scene is destroyed.
         std::shared_ptr<ManualSegmentationManager> manager_;
         std::vector<boost::signals2::scoped_connection> connections_;
+        QThreadPool projectIO_;
+        QUrl projectFile_;
+        quint64 editRevision_ = 0;
+        bool modified_ = false;
+        bool projectRunning_ = false;
+        bool publishingLabels_ = false;
         std::unique_ptr<DentalInferenceJob> dentalJob_;
         DentalSource dentalSource_;
         bool dentalRunning_ = false;

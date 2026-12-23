@@ -3,8 +3,12 @@
 #include "UI/Adapters/SegmentationAdapter.hpp"
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QImage>
+#include <QQmlContext>
+#include <QQmlEngine>
 #include <QQuickWindow>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 #include <vtkDataArray.h>
@@ -183,6 +187,104 @@ inline void checkImportCancellation(
     adapter->CancelDentalSegmentation();
 }
 
+inline void checkProjectReload(
+    QQuickWindow* window,
+    UI::Adapters::SegmentationAdapter* adapter,
+    const QString& series,
+    const std::shared_ptr<QTemporaryDir>& temp,
+    int selected
+)
+{
+    using UI::Adapters::SegmentationAdapter;
+    adapter->LoadProject(adapter->projectFile());
+    if (!adapter->modified() || !adapter->projectRunning())
+    {
+        qFatal("Project load did not start");
+    }
+    QObject::connect(
+        adapter,
+        &SegmentationAdapter::busyChanged,
+        window,
+        [window, adapter, series, selected, temp] {
+            if (adapter->modified() || adapter->busy() || !adapter->ready() ||
+                adapter->labels()->activeLabel() != selected ||
+                adapter->labels()->activeItem().value("caption") != "Saved label")
+            {
+                qFatal("Project load did not restore the selected label");
+            }
+            qInfo("Synthetic segmentation project restored");
+            checkImportCancellation(window, adapter, series);
+        },
+        Qt::SingleShotConnection
+    );
+}
+
+inline void checkProjectRoundTrip(
+    QQuickWindow* window, UI::Adapters::SegmentationAdapter* adapter, const QString& series
+)
+{
+    using UI::Adapters::SegmentationAdapter;
+    const auto temp = std::make_shared<QTemporaryDir>();
+    const auto url = QUrl::fromLocalFile(temp->filePath("synthetic.ctseg"));
+    const auto selected = adapter->labels()->activeLabel();
+    if (!temp->isValid() || adapter->modified() || !selected)
+    {
+        qFatal("Invalid initial project state");
+    }
+    adapter->labels()->rename(selected, "Saved label");
+    auto* context = QQmlEngine::contextForObject(window);
+    auto* discard = context ? context->objectForName("discardDialog") : nullptr;
+    if (window->close() || !discard || !discard->property("visible").toBool() ||
+        !QMetaObject::invokeMethod(discard, "reject") || !adapter->modified())
+    {
+        qFatal("Cancelling window close did not protect unsaved edits");
+    }
+    adapter->SaveProject(url);
+    if (!adapter->modified() || !adapter->busy() || !adapter->projectRunning())
+    {
+        qFatal("Project save did not start");
+    }
+    QObject::connect(
+        adapter,
+        &SegmentationAdapter::busyChanged,
+        window,
+        [window, adapter, series, selected, url, temp] {
+            if (adapter->modified() || adapter->busy() || adapter->projectFile() != url)
+            {
+                qFatal("Project save did not finish");
+            }
+            adapter->labels()->remove(selected);
+            QFile corrupt(temp->filePath("truncated.ctseg"));
+            if (!corrupt.open(QIODevice::WriteOnly) || corrupt.write("truncated") != 9)
+            {
+                qFatal("Cannot create invalid project fixture");
+            }
+            corrupt.close();
+            window->setProperty("expectProjectError", true);
+            QObject::connect(
+                adapter,
+                &SegmentationAdapter::errorOccurred,
+                window,
+                [window, adapter, series, selected, url, temp] {
+                    window->setProperty("expectProjectError", false);
+                    auto* dialog =
+                        QQmlEngine::contextForObject(window)->objectForName("errorDialog");
+                    if (adapter->busy() || !adapter->modified() || adapter->projectFile() != url ||
+                        adapter->labels()->rowCount() != 0 || !dialog ||
+                        !QMetaObject::invokeMethod(dialog, "accept"))
+                    {
+                        qFatal("Failed load lost pending edits or project path");
+                    }
+                    checkProjectReload(window, adapter, series, temp, selected);
+                },
+                Qt::SingleShotConnection
+            );
+            adapter->LoadProject(QUrl::fromLocalFile(corrupt.fileName()));
+        },
+        Qt::SingleShotConnection
+    );
+}
+
 // Exercise the deployed QML, OpenGL context, vtk-dicom and all three slice pipelines.
 inline void runViewerSmokeTest(QObject* root, const QString& series)
 {
@@ -195,7 +297,7 @@ inline void runViewerSmokeTest(QObject* root, const QString& series)
         qFatal("Viewer window or segmentation adapter was not created");
     }
 
-    QTimer::singleShot(30000, window, [] {
+    QTimer::singleShot(45000, window, [] {
         qCritical("Timed out waiting for the synthetic CT to render");
         QCoreApplication::exit(1);
     });
@@ -203,7 +305,11 @@ inline void runViewerSmokeTest(QObject* root, const QString& series)
         adapter,
         &SegmentationAdapter::errorOccurred,
         window,
-        [](const QString& error) {
+        [window](const QString& error) {
+            if (window->property("expectProjectError").toBool())
+            {
+                return;
+            }
             qCritical() << error;
             QCoreApplication::exit(1);
         }
@@ -219,7 +325,7 @@ inline void runViewerSmokeTest(QObject* root, const QString& series)
                 QCoreApplication::exit(1);
                 return;
             }
-            checkImportCancellation(window, adapter, series);
+            checkProjectRoundTrip(window, adapter, series);
         }
     );
     // Wait until all four VTK items have initialized on the render thread.

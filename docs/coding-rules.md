@@ -217,7 +217,8 @@ cmake --build out/ci --config Release
 ctest --test-dir out/ci -C Release --output-on-failure --no-tests=error --timeout 120
 ```
 
-The project registers `segmentation-labels`, `toothseg-import` and `dicom-geometry` with [CTest](https://cmake.org/cmake/help/v3.20/manual/ctest.1.html).
+The project registers `segmentation-labels`, `toothseg-import`, `dicom-geometry` and `segmentation-project`
+with [CTest](https://cmake.org/cmake/help/v3.20/manual/ctest.1.html).
 Tests that use models need a separate environment. See the [README](../README.md#tests).
 
 For style checks, substitute the files you changed. These commands leave the source files untouched.

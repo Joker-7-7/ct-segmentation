@@ -2,8 +2,10 @@
 
 #include "Backend/Segmentation/MergeToothSeg.hpp"
 #include "Backend/Segmentation/PulpSegmentation.hpp"
+#include "Backend/Segmentation/SegmentationProjectIO.hpp"
 
 #include <QMetaObject>
+#include <QScopedValueRollback>
 #include <QStringList>
 #include <QUrl>
 
@@ -68,6 +70,40 @@ struct SegmentationAdapter::DentalResult
     std::vector<LabelMetaData> labels;
     PulpCrops crops;
     Mode mode = Mode::Replace;
+};
+
+struct SegmentationAdapter::ProjectTask
+{
+    QUrl url;
+    ProjectAction action;
+    quint64 revision;
+    DentalSource source;
+    QByteArray seriesKey;
+    DentalInferenceJob::Image::Pointer geometry;
+    SegmentationProjectIO::Project project;
+    QString error;
+
+    // Runs on the I/O pool. Only the render thread uses the source identity token.
+    void run()
+    {
+        try
+        {
+            const auto path = url.toLocalFile();
+            if (action == ProjectAction::Save)
+            {
+                SegmentationProjectIO::Save(path, seriesKey, project);
+                project = {};
+            }
+            else
+            {
+                project = SegmentationProjectIO::Load(path, seriesKey, *geometry);
+            }
+        }
+        catch (const std::exception& e)
+        {
+            error = QString::fromUtf8(e.what());
+        }
+    }
 };
 
 SegmentationAdapter::SegmentationAdapter() :
@@ -219,28 +255,61 @@ void SegmentationAdapter::applyDentalResult(DentalResult result)
     }
     manager_->metadata.labels = std::move(result.labels);
     manager_->metadata.activeLabel = selected;
+    renderAndPublish(std::move(guiMetadata), selected, std::move(summary));
+}
 
+void SegmentationAdapter::renderAndPublish(
+    std::vector<LabelMetaData> guiMetadata,
+    unsigned short selected,
+    QString summary,
+    QUrl projectFile
+)
+{
     // From here the mask is committed even if the 3D surface cannot be rebuilt.
-    QString surfaceError;
+    QString displayError;
     try
     {
         manager_->RenderMask();
     }
     catch (const std::exception& e)
     {
-        surfaceError = QString::fromUtf8(e.what());
+        displayError = QString::fromUtf8(e.what());
     }
-    RefreshSlices();
+    try
+    {
+        RefreshSlices();
+    }
+    catch (const std::exception& e)
+    {
+        displayError = QString::fromUtf8(e.what());
+    }
     QMetaObject::invokeMethod(
         this,
-        [this, metadata = std::move(guiMetadata), surfaceError, selected, summary]() mutable {
-            labels_.replace(std::move(metadata), selected);
-            dentalStatus_ =
-                surfaceError.isEmpty() ? summary : "Segmentation applied; 3D surface failed.";
-            FinishDental();
-            if (!surfaceError.isEmpty())
+        [this, metadata = std::move(guiMetadata), displayError, selected, summary, projectFile](
+        ) mutable {
             {
-                emit errorOccurred(surfaceError);
+                QScopedValueRollback<bool> publishing(publishingLabels_, true);
+                labels_.replace(std::move(metadata), selected);
+                if (!selected)
+                {
+                    labels_.select(0);
+                }
+            }
+            dentalStatus_ = displayError.isEmpty()
+                                ? summary
+                                : tr("Segmentation applied. Display update failed.");
+            if (projectFile.isEmpty())
+            {
+                recordEdit();
+                FinishDental();
+            }
+            else
+            {
+                finishProject(projectFile, {});
+            }
+            if (!displayError.isEmpty())
+            {
+                emit errorOccurred(dentalStatus_ + " " + displayError);
             }
         },
         Qt::QueuedConnection
@@ -383,6 +452,10 @@ void SegmentationAdapter::RefreshSlices()
 
 void SegmentationAdapter::SyncLabels()
 {
+    if (!publishingLabels_)
+    {
+        recordEdit();
+    }
     auto snapshot = labels_.items();
     Queue([this, snapshot = std::move(snapshot)]() mutable {
         manager_->metadata.labels = std::move(snapshot);
@@ -393,7 +466,7 @@ void SegmentationAdapter::SyncLabels()
 
 void SegmentationAdapter::setTool(int value)
 {
-    if (value < 0 || value > 2 || (value != 0 && (ready_ == false || labels_.activeLabel() == 0)))
+    if (value < 0 || value > 2 || (value != 0 && (busy_ || !ready_ || !labels_.activeLabel())))
     {
         return;
     }
@@ -512,6 +585,7 @@ QVariantList SegmentationAdapter::loadStudy(const QString& url, bool directory)
     manager_->metadata.activeLabel = 0;
     connections_.clear();
     connections_.emplace_back(manager_->maskChanged.connect([this] {
+        QMetaObject::invokeMethod(this, &SegmentationAdapter::recordEdit, Qt::QueuedConnection);
         try
         {
             manager_->RenderMask();
@@ -567,15 +641,210 @@ void SegmentationAdapter::finishOpen(const QVariantList& dimensions, const QStri
         emit errorOccurred(error);
         return;
     }
-    labels_.clear();
-    labels_.add(QColor(0xFD0007));
+    {
+        QScopedValueRollback<bool> publishing(publishingLabels_, true);
+        labels_.clear();
+        labels_.add(QColor(0xFD0007));
+    }
+    setProjectFile({});
+    setModified(false);
     emit volumeOpened(dimensions);
     ApplyBrush();
 }
 
 SegmentationAdapter::~SegmentationAdapter()
 {
+    // The worker only posts a queued completion and never waits on the GUI.
+    projectIO_.waitForDone();
     dentalJob_.reset();
+}
+
+bool SegmentationAdapter::projectRunning() const
+{
+    return projectRunning_;
+}
+
+bool SegmentationAdapter::modified() const
+{
+    return modified_;
+}
+
+QUrl SegmentationAdapter::projectFile() const
+{
+    return projectFile_;
+}
+
+void SegmentationAdapter::setProjectFile(const QUrl& url)
+{
+    if (projectFile_ != url)
+    {
+        projectFile_ = url;
+        emit projectFileChanged();
+    }
+}
+
+void SegmentationAdapter::setModified(bool modified)
+{
+    if (modified_ != modified)
+    {
+        modified_ = modified;
+        emit modifiedChanged();
+    }
+}
+
+void SegmentationAdapter::recordEdit()
+{
+    ++editRevision_;
+    setModified(true);
+}
+
+void SegmentationAdapter::SaveProject(QUrl url)
+{
+    startProject(std::move(url), ProjectAction::Save);
+}
+
+void SegmentationAdapter::LoadProject(QUrl url)
+{
+    startProject(std::move(url), ProjectAction::Load);
+}
+
+void SegmentationAdapter::startProject(QUrl url, ProjectAction action)
+{
+    if (!ready_ || busy_ || !mainScene_)
+    {
+        return;
+    }
+    if (!url.isLocalFile() || !url.toLocalFile().endsWith(".ctseg", Qt::CaseInsensitive))
+    {
+        emit errorOccurred(tr("Choose a local .ctseg file."));
+        return;
+    }
+    setTool(0);
+    auto task = std::make_shared<ProjectTask>();
+    task->action = action;
+    task->url = std::move(url);
+    task->revision = editRevision_;
+    busy_ = true;
+    projectRunning_ = true;
+    dentalStatus_ =
+        action == ProjectAction::Save ? tr("Saving project...") : tr("Loading project...");
+    emit busyChanged();
+    emit dentalChanged();
+    Queue([this, task] {
+        try
+        {
+            task->source = dentalSourceForInput();
+            if (manager_->storage.maskReader != task->source)
+            {
+                throw std::runtime_error("The segmentation no longer belongs to the active CT.");
+            }
+            task->seriesKey = mainScene_->sceneData->seriesKey;
+            if (task->action == ProjectAction::Save)
+            {
+                task->project = SegmentationProjectIO::Snapshot(
+                    manager_->metadata, manager_->storage, manager_->pulpLayers
+                );
+            }
+            else
+            {
+                task->geometry = DentalInferenceJob::copyGeometry(*task->source->GetOutput());
+            }
+            projectIO_.start([this, task] {
+                task->run();
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, task] {
+                        completeProject(task);
+                    },
+                    Qt::QueuedConnection
+                );
+            });
+        }
+        catch (const std::exception& e)
+        {
+            reportProjectError(QString::fromUtf8(e.what()));
+        }
+    });
+}
+
+void SegmentationAdapter::completeProject(const std::shared_ptr<ProjectTask>& task)
+{
+    if (!task->error.isEmpty() || !mainScene_)
+    {
+        finishProject({}, task->error.isEmpty() ? tr("The CT view has been closed.") : task->error);
+        return;
+    }
+    Queue([this, task] {
+        try
+        {
+            if (dentalSourceForInput() != task->source)
+            {
+                throw std::runtime_error("The CT changed during project I/O.");
+            }
+            if (task->action == ProjectAction::Save)
+            {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, task] {
+                        const bool newerEdits = editRevision_ != task->revision;
+                        dentalStatus_ = newerEdits ? tr("Project saved. Newer edits are unsaved.")
+                                                   : tr("Project saved.");
+                        finishProject(task->url, {}, newerEdits);
+                    },
+                    Qt::QueuedConnection
+                );
+                return;
+            }
+            if (editRevision_ != task->revision)
+            {
+                throw std::runtime_error("The segmentation changed while loading the project.");
+            }
+            auto& project = task->project;
+            auto labels = project.metadata.labels;
+            const auto selected = project.metadata.activeLabel;
+            manager_->ClearSurfaces();
+            manager_->storage.mask = std::move(project.mask);
+            manager_->pulpLayers = std::move(project.pulpLayers);
+            manager_->metadata = std::move(project.metadata);
+            renderAndPublish(std::move(labels), selected, tr("Project loaded."), task->url);
+        }
+        catch (const std::exception& e)
+        {
+            reportProjectError(QString::fromUtf8(e.what()));
+        }
+    });
+}
+
+void SegmentationAdapter::reportProjectError(const QString& error)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, error] {
+            finishProject({}, error);
+        },
+        Qt::QueuedConnection
+    );
+}
+
+void SegmentationAdapter::finishProject(const QUrl& file, const QString& error, bool newerEdits)
+{
+    if (error.isEmpty())
+    {
+        setProjectFile(file);
+        setModified(newerEdits);
+    }
+    else
+    {
+        dentalStatus_ = tr("Project operation failed.");
+    }
+    projectRunning_ = false;
+    busy_ = false;
+    emit busyChanged();
+    emit dentalChanged();
+    if (!error.isEmpty())
+    {
+        emit errorOccurred(error);
+    }
 }
 
 void SegmentationAdapter::FinishDental(QString error)

@@ -16,7 +16,7 @@ ApplicationWindow {
     minimumWidth: 1120
     minimumHeight: 700
     visible: true
-    title: qsTr("CT Segmentation")
+    title: (adapter.modified ? "* " : "") + qsTr("CT Segmentation")
     color: Theme.window
     font.pixelSize: 13
     palette.window: Theme.panel
@@ -38,12 +38,44 @@ ApplicationWindow {
     property var dimensions: [1, 1, 1]
     readonly property var activeLabelDetails: adapter.labels.activeItem
     readonly property bool hasLabel: adapter.ready && adapter.labels.activeLabel !== 0
+    property bool discardOnClose: false
+
+    function confirmReplacement(action) {
+        if (adapter.modified) {
+            discardDialog.pending = action;
+            discardDialog.open();
+        } else {
+            action();
+        }
+    }
+
+    function saveProject() {
+        if (adapter.projectFile.toString().length === 0)
+            saveFile.open();
+        else
+            adapter.SaveProject(adapter.projectFile);
+    }
+
+    onClosing: function (close) {
+        if (adapter.projectRunning) {
+            close.accepted = false;
+        } else if (adapter.modified && !discardOnClose) {
+            close.accepted = false;
+            root.confirmReplacement(function () {
+                root.discardOnClose = true;
+                root.close();
+            });
+        }
+    }
 
     header: App.ToolBar {
         id: bar
         segmentation: adapter
         onOpenFolder: folder.open()
         onOpenFile: file.open()
+        onSaveProject: root.saveProject()
+        onSaveProjectAs: saveFile.open()
+        onLoadProject: projectFile.open()
         onImportMask: toothMaskFile.open()
         onSegmentAll: allStructuresDialog.open()
         onSegmentVolume: replaceDialog.open()
@@ -52,6 +84,16 @@ ApplicationWindow {
         onSegmentPulp: pulpDialog.open()
     }
 
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: adapter.ready && !adapter.busy && !discardDialog.visible
+        onActivated: root.saveProject()
+    }
+    Shortcut {
+        sequences: [StandardKey.SaveAs]
+        enabled: adapter.ready && !adapter.busy && !discardDialog.visible
+        onActivated: saveFile.open()
+    }
     Shortcut {
         sequence: "Escape"
         enabled: bar.expanded >= 0
@@ -166,7 +208,7 @@ ApplicationWindow {
                     }
                     Label {
                         visible: !adapter.busy
-                        text: qsTr("Choose a DICOM series or a single file to start segmentation.")
+                        text: qsTr("Open a DICOM series or file to start or resume a project.")
                         color: Theme.secondary
                         font.pixelSize: 14
                         Layout.alignment: Qt.AlignHCenter
@@ -305,12 +347,39 @@ ApplicationWindow {
     }
     FolderDialog {
         id: folder
-        onAccepted: adapter.OpenDicom(selectedFolder.toString(), true)
+        onAccepted: root.confirmReplacement(() => adapter.OpenDicom(folder.selectedFolder.toString(), true))
     }
     FileDialog {
         id: file
         nameFilters: [qsTr("DICOM files (*.dcm)"), qsTr("All files (*)")]
-        onAccepted: adapter.OpenDicom(selectedFile.toString(), false)
+        onAccepted: root.confirmReplacement(() => adapter.OpenDicom(file.selectedFile.toString(), false))
+    }
+    FileDialog {
+        id: saveFile
+        title: qsTr("Save segmentation project")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "ctseg"
+        nameFilters: [qsTr("CT segmentation projects (*.ctseg)")]
+        onAccepted: adapter.SaveProject(selectedFile)
+    }
+    FileDialog {
+        id: projectFile
+        title: qsTr("Load project for the open CT")
+        nameFilters: [qsTr("CT segmentation projects (*.ctseg)")]
+        onAccepted: root.confirmReplacement(() => adapter.LoadProject(projectFile.selectedFile))
+    }
+    NoticeDialog {
+        id: discardDialog
+        property var pending
+        title: qsTr("Unsaved segmentation")
+        message: qsTr("Discard your changes? To keep them, cancel and choose Project → Save project.")
+        acceptText: qsTr("Discard changes")
+        onAccepted: {
+            const action = pending;
+            pending = null;
+            action();
+        }
+        onRejected: pending = null
     }
     FileDialog {
         id: toothMaskFile

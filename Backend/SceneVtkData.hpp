@@ -3,6 +3,7 @@
 
 #include "Backend/DicomRenderModule/SceneInteractionParameters/Representation.hpp"
 
+#include <QByteArray>
 #include <QString>
 
 #include <vtkObject.h>
@@ -83,6 +84,8 @@ public:
 
     vtkSmartPointer<vtkImageReader2> vtkReader;
     VTK2ITKFilterType::Pointer vtk2itk;
+    // Digest of DICOM identifiers in voxel order. Empty if the source cannot be identified.
+    QByteArray seriesKey;
 
 private:
     [[nodiscard]] bool ReadDicom(vtkSmartPointer<vtkDICOMReader> reader);

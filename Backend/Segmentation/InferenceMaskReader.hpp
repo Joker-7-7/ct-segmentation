@@ -24,3 +24,12 @@ using PredictionClasses = std::bitset<33>;
 [[nodiscard]] SegmentationMask::RLE3Type::Pointer ReadPulpCrop(
     const QString& file, const SegmentationMask::ImageType3D& source
 );
+
+// Project volumes use palette IDs. Binary layers return to their original CT indices
+// without reapplying prediction filtering to manual edits.
+[[nodiscard]] SegmentationMask::RLE3Type::Pointer ReadProjectMask(
+    const QString& file,
+    const SegmentationMask::ImageType3D& source,
+    const std::vector<LabelMetaData>& labels,
+    unsigned short layer = 0
+);

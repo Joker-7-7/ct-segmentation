@@ -2,10 +2,12 @@
 #include "Backend/DicomRenderModule/SceneInteractionParameters/LayersConfiguration.hpp"
 #include "Backend/ThirdParty/String.hpp"
 
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
 
 #include <vtkColorTransferFunction.h>
+#include <vtkDICOMMetaData.h>
 #include <vtkDICOMReader.h>
 #include <vtkDICOMUtilities.h>
 #include <vtkImageCast.h>
@@ -20,6 +22,39 @@
 
 #include <cmath>
 #include <utility>
+
+namespace
+{
+    QByteArray SeriesKey(vtkDICOMReader& reader)
+    {
+        auto* metadata = reader.GetMetaData();
+        const int depth = reader.GetOutput()->GetDimensions()[2];
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for (int slice = 0; slice < depth; ++slice)
+        {
+            const int file = metadata->GetFileIndex(slice);
+            const int frame = metadata->GetFrameIndex(slice);
+            if (file < 0 || frame < 0)
+            {
+                return {};
+            }
+            for (auto tag : { DC::StudyInstanceUID,
+                              DC::SeriesInstanceUID,
+                              DC::FrameOfReferenceUID,
+                              DC::SOPInstanceUID })
+            {
+                const auto uid = QByteArray::fromStdString(metadata->Get(file, tag).AsString());
+                if (uid.isEmpty() && tag != DC::FrameOfReferenceUID)
+                {
+                    return {};
+                }
+                hash.addData(uid + '\n');
+            }
+            hash.addData(QByteArray::number(frame) + '\n');
+        }
+        return hash.result().toHex();
+    }
+}
 
 SceneVtkData::SceneVtkData() :
     _backgroundColor{ 0.055, 0.082, 0.125 },
@@ -194,6 +229,7 @@ bool SceneVtkData::CheckReader(
     auto converted = VTK2ITKFilterType::New();
     converted->SetInput(image);
     converted->Update();
+    seriesKey = valid ? SeriesKey(*reader) : QByteArray{};
     vtk2itk = std::move(converted);
     return true;
 }

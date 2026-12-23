@@ -179,12 +179,22 @@ if(SEGMENTATION_BUILD_TESTS)
         Backend/DicomRenderModule/SceneInteractionParameters/Representation.cpp
         Backend/ThirdParty/String.cpp
         Backend/Segmentation/InferenceMaskReader.cpp
+        Backend/Segmentation/LabelMetaData.cpp
         Backend/Segmentation/SegmentationMask.cpp
         Backend/Segmentation/LabelMeshBuilder.cpp)
     target_link_libraries(DicomGeometryTest PRIVATE Qt6::Core Qt6::Quick VTK::DICOM
         ${SEGMENTATION_VTK_LIBRARIES} ${ITK_LIBRARIES})
     vtk_module_autoinit(TARGETS DicomGeometryTest MODULES ${SEGMENTATION_VTK_LIBRARIES})
     add_test(NAME dicom-geometry COMMAND DicomGeometryTest)
+    add_executable(SegmentationProjectTest
+        Tests/SegmentationProjectTest.cpp
+        Backend/Segmentation/SegmentationProjectIO.cpp
+        Backend/Segmentation/InferenceMaskReader.cpp
+        Backend/Segmentation/LabelMetaData.cpp
+        Backend/Segmentation/SegmentationMask.cpp)
+    target_link_libraries(SegmentationProjectTest PRIVATE Qt6::Core Qt6::Gui
+        ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})
+    add_test(NAME segmentation-project COMMAND SegmentationProjectTest)
 endif()
 
 if(APPLE)
