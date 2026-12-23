@@ -155,6 +155,8 @@ Building the `Segmentation` target copies the runtime DLLs beside the executable
 
 ## Project structure
 
+See the [C++ and QML coding guidelines](docs/coding-rules.md) for code style, ownership, threading, and verification.
+
 - `Gui/Ui/` — QML interface.
 - `UI/Adapters/` — bridge between the interface and C++, including the inference job.
 - `Backend/` — DICOM loading, slice rendering, labels, and 3D surfaces.
