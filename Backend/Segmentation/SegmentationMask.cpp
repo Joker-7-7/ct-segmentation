@@ -1,6 +1,22 @@
 #include "SegmentationMask.hpp"
 #include <itkImageRegionIterator.h>
 #include <algorithm>
+#include <cstdint>
+
+namespace
+{
+    void AppendRun(SegmentationMask::RLLine& line, SegmentationMask::RLSegment run)
+    {
+        if (!line.empty() && line.back().second == run.second)
+        {
+            line.back().first += run.first;
+        }
+        else
+        {
+            line.push_back(run);
+        }
+    }
+}
 
 void SegmentationMask::CreateEmptyMask(VTK2ITKFilterType::Pointer reader)
 {
@@ -35,14 +51,7 @@ void SegmentationMask::RemoveLabel(unsigned short label)
                 {
                     run.second = 0;
                 }
-                if (compact.empty() == false && compact.back().second == run.second)
-                {
-                    compact.back().first += run.first;
-                }
-                else
-                {
-                    compact.push_back(run);
-                }
+                AppendRun(compact, run);
             }
             line.swap(compact);
         }
@@ -163,9 +172,6 @@ bool SegmentationMask::IsSegmentSet(int x1, int x2, int y, int z, unsigned short
 
 bool SegmentationMask::PaintSegment(int y, int z, int x1, int x2, unsigned short value)
 {
-    using RLEType = SegmentationMask::RLE3Type;
-    using BufferType = typename RLEType::BufferType;
-
     if (mask == nullptr)
     {
         return false;
@@ -184,128 +190,81 @@ bool SegmentationMask::PaintSegment(int y, int z, int x1, int x2, unsigned short
     {
         return false;
     }
-    auto buffer = mask->GetBuffer();
-    typename BufferType::IndexType bidx;
-    bidx[0] = y;
-    bidx[1] = z;
-    auto& line = buffer->GetPixel(bidx);
+    auto& line = mask->GetBuffer()->GetPixel({ { y, z } });
 
-    if (x2 < x1)
+    // Locate the half-open run range intersecting the inclusive voxel span [x1, x2].
+    std::size_t first = 0;
+    std::int64_t position = start[0];
+    while (first < line.size() && position + line[first].first <= x1)
+    {
+        position += line[first].first;
+        ++first;
+    }
+    if (first == line.size())
     {
         return false;
     }
 
-    const int newLen = x2 - x1 + 1;
-
-    // 1) Find the first run intersecting x1.
-    int idx = 0;
-    int64_t X = start[0]; // start position of run idx
-    const int n = static_cast<int>(line.size());
-    while (idx < n && (X + static_cast<int64_t>(line[idx].first) - 1) < x1)
-    {
-        X += line[idx].first;
-        ++idx;
-    }
-
-    // If idx == n, x1 is beyond the runs despite the region check above.
-    if (idx == n)
-    {
-        // A valid RLE line covers the full width; a missing tail is an error.
-        return false;
-    }
-
-    int firstIdx = idx;
-    int64_t firstSegStart = X;
-    unsigned short firstVal = line[firstIdx].second;
-    int firstSegCount = static_cast<int>(line[firstIdx].first);
-    int leftCount = static_cast<int>(std::max<int64_t>(0, (int64_t)x1 - firstSegStart)
-    ); // part of the first run left of x1
-
-    // 2) Find the last run intersecting x2, continuing from idx.
-    while (idx < n && X <= x2)
-    {
-        X += line[idx].first;
-        ++idx;
-    }
-    int lastIdx = idx - 1;
+    const auto left = x1 - position;
+    std::size_t end = first;
     bool changed = false;
-    for (int i = firstIdx; i <= lastIdx; ++i)
+    std::set<unsigned short> pending;
+    const auto markDirty = [&](unsigned short label) {
+        if (label != 0 && dirtyLabels.count(label) == 0)
+        {
+            pending.insert(label);
+        }
+    };
+    while (end < line.size() && position <= x2)
     {
-        if (line[i].second == value)
+        const auto& run = line[end];
+        if (run.second != value)
         {
-            continue;
+            changed = true;
+            markDirty(run.second);
         }
-        changed = true;
-        if (line[i].second != 0)
-        {
-            dirtyLabels.insert(line[i].second);
-        }
+        position += run.first;
+        ++end;
     }
-    if (changed == false)
+    if (!changed)
     {
         return false;
     }
-    if (value != 0)
+    markDirty(value);
+
+    // Include the neighboring runs so equal labels coalesce across both boundaries.
+    const auto right = position - x2 - 1;
+    RLLine replacement;
+    replacement.reserve(5);
+    if (first > 0)
     {
-        dirtyLabels.insert(value);
+        AppendRun(replacement, line[first - 1]);
     }
-    int64_t afterLastPos = X; // position after lastIdx
-    unsigned short lastVal = line[lastIdx].second;
-    int lastSegCount = static_cast<int>(line[lastIdx].first);
-    int rightCount = static_cast<int>(std::max<int64_t>(0, afterLastPos - (int64_t)(x2 + 1))
-    ); // part of the last run right of x2
-
-    // 3) Prepare up to three runs: left remainder, new value, right remainder.
-    std::vector<std::pair<int, unsigned short>> inserts;
-    inserts.reserve(3);
-
-    if (leftCount > 0)
+    if (left > 0)
     {
-        inserts.emplace_back(leftCount, firstVal);
+        AppendRun(replacement, { static_cast<unsigned short>(left), line[first].second });
     }
-
-    inserts.emplace_back(newLen, value);
-
-    if (rightCount > 0)
+    AppendRun(replacement, { static_cast<unsigned short>(x2 - x1 + 1), value });
+    if (right > 0)
     {
-        inserts.emplace_back(rightCount, lastVal);
+        AppendRun(replacement, { static_cast<unsigned short>(right), line[end - 1].second });
     }
-
-    // 4) Replace [firstIdx..lastIdx] with the new runs.
-    auto itBeg = line.begin() + firstIdx;
-    auto itEnd = line.begin() + (lastIdx + 1);
-    itBeg = line.erase(itBeg, itEnd); // points to the insertion position
-
-    // Insert the prepared runs.
-    line.insert(itBeg, inserts.begin(), inserts.end());
-
-    // 5) Merge adjacent equal-valued runs around the changed range.
-    int mergeFrom = std::max(0, firstIdx - 1);
-    int mergeTo = std::min(
-        static_cast<int>(line.size()) - 1, firstIdx + static_cast<int>(inserts.size()) + 1
-    );
-
-    // Merge runs linearly within [mergeFrom..mergeTo].
-    std::vector<std::pair<int, unsigned short>> compact;
-    compact.reserve(mergeTo - mergeFrom + 3);
-    for (int i = mergeFrom; i <= mergeTo; ++i)
+    if (end < line.size())
     {
-        auto cur = line[i];
-        if (compact.empty() == false && compact.back().second == cur.second)
-        {
-            compact.back().first += cur.first;
-        }
-        else
-        {
-            compact.push_back(cur);
-        }
+        AppendRun(replacement, line[end]);
+        ++end;
+    }
+    if (first > 0)
+    {
+        --first;
     }
 
-    // Replace [mergeFrom..mergeTo] with the compacted runs.
-    auto itA = line.begin() + mergeFrom;
-    auto itB = line.begin() + (mergeTo + 1);
-    itA = line.erase(itA, itB);
-    line.insert(itA, compact.begin(), compact.end());
+    // Allocate before invalidating iterators. The remaining operations transfer existing nodes
+    // and move pairs of unsigned shorts within the reserved row.
+    line.reserve(line.size() - (end - first) + replacement.size());
+    const auto insertAt = line.erase(line.begin() + first, line.begin() + end);
+    line.insert(insertAt, replacement.begin(), replacement.end());
+    dirtyLabels.merge(pending);
     return true;
 }
 

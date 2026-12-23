@@ -65,20 +65,11 @@ public:
 
     [[nodiscard]] bool OpenDirectory(QString directory);
 
-    /**
-     * Сheck the validity of the reader and add data to the scene if successful
-     * @param reader Reader with selected file
-     * @param dataSet Dataset for render
-     * @return Error code: true - success, false - error
-     */
+    // Use the supplied fallback dataset when the updated reader has no valid output.
     [[nodiscard]] bool CheckReader(
         vtkSmartPointer<vtkDICOMReader> reader, vtkSmartPointer<vtkImageReader2> dataSet
     );
 
-    // Reader for second buffer
-    // vtkSmartPointer<vtkImageReader2> _preReader;
-    // Reader for first buffer
-    //vtkSmartPointer<vtkImageReader2> _reader;
     // Is an object that controls the rendering process for objects
     vtkSmartPointer<vtkRenderer> _renderer;
 
@@ -94,6 +85,8 @@ public:
     VTK2ITKFilterType::Pointer vtk2itk;
 
 private:
+    [[nodiscard]] bool ReadDicom(vtkSmartPointer<vtkDICOMReader> reader);
+
     // Window background color
     const double _backgroundColor[3];
     // Represents a volume (data & properties) in a rendered scene

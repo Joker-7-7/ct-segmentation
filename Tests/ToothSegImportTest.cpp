@@ -1,4 +1,5 @@
 #include "UI/Adapters/DentalInferenceJob.hpp"
+#include "Backend/Segmentation/InferenceMaskReader.hpp"
 #include "Backend/Segmentation/MergeToothSeg.hpp"
 #include "Backend/Segmentation/PulpSegmentation.hpp"
 #include <QCoreApplication>
@@ -61,7 +62,9 @@ namespace
         current->GetBuffer()->GetPixel(row) = anatomy;
         auto pending = MakeMask();
         auto merged = teeth;
-        const Mask::RLLine predicted{ { 1, manual }, { 2, teeth[1].label }, { 3, 0 }, { 4, manual } };
+        const Mask::RLLine predicted{
+            { 1, manual }, { 2, teeth[1].label }, { 3, 0 }, { 4, manual }
+        };
         pending->GetBuffer()->GetPixel(row) = predicted;
         pending->GetBuffer()->GetPixel(other) = { { 10, teeth.back().label } };
         MergeToothSeg(*current, labels, *pending, merged);
@@ -131,10 +134,12 @@ namespace
             "Repeated import left stale tooth voxels"
         );
         const auto tooth = replacement[2].label;
-        const Mask::RLLine refreshed{ { 2, skull }, { 2, tooth }, { 1, mandible }, { 2, tooth },
+        const Mask::RLLine refreshed{ { 2, skull }, { 2, tooth },  { 1, mandible }, { 2, tooth },
                                       { 1, canal }, { 1, manual }, { 1, tooth } };
-        Check(repeated->GetBuffer()->GetPixel(row) == refreshed,
-              "Repeated import changed preserved voxels or failed to compact runs");
+        Check(
+            repeated->GetBuffer()->GetPixel(row) == refreshed,
+            "Repeated import changed preserved voxels or failed to compact runs"
+        );
 
         auto expectFailure = [&](Mask::Pointer result) {
             auto candidates = teeth;
@@ -232,6 +237,21 @@ namespace
         );
         auto pending = labels;
         pending.pop_back();
+        const auto single = PreparePulpLayer(*teeth, *prediction, crop.label, pending);
+        Check(
+            single.mask->GetBuffer()->GetPixel(row) == layer->GetBuffer()->GetPixel(row) &&
+                single.dirtyLabels == std::set<unsigned short>{ id } &&
+                pending.size() == labels.size() && pending.back().label == id,
+            "Single tooth inference did not prepare the new canal layer"
+        );
+        pending.back().name = "Edited during review";
+        const auto repeated = PreparePulpLayer(*teeth, *prediction, crop.label, pending);
+        Check(
+            repeated.mask && pending.size() == labels.size() &&
+                pending.back().name == "Edited during review" && !pending.back().isVisible,
+            "Repeated inference overwrote existing canal metadata"
+        );
+        pending.pop_back();
         auto second = Mask::New();
         second->CopyInformation(crop.image);
         second->SetRegions(crop.image->GetBufferedRegion());
@@ -273,6 +293,16 @@ namespace
         mustFail([&] {
             PreparePulpLayers(*teeth, { { 32, prediction } }, pending);
         });
+        line = { { 2, 0 }, { 5, id }, { 1, 0 } };
+        auto stale = labels;
+        stale.back().pulpForTooth = 7;
+        mustFail([&] {
+            (void)PreparePulpLayer(*teeth, *prediction, crop.label, stale);
+        });
+        stale.erase(stale.begin());
+        mustFail([&] {
+            (void)PreparePulpLayer(*teeth, *prediction, crop.label, stale);
+        });
         line = { { 8, 0 } };
         mustFail([&] {
             PlacePulpMask(*teeth, *prediction, 12, id);
@@ -288,6 +318,72 @@ namespace
             PlacePulpMask(*teeth, *prediction, 12, id);
         });
         Check(teeth->GetBuffer()->GetPixel(row) == anatomy, "Pulp processing modified the tooth");
+    }
+
+    void CheckCropReader(const Image& source, const QString& path)
+    {
+        auto crop = LabelImage::New();
+        crop->CopyInformation(&source);
+        crop->SetRegions(LabelImage::SizeType{ { 3, 1, 1 } });
+        const auto origin = source.TransformIndexToPhysicalPoint<double>({ { 2, 0, 0 } });
+        crop->SetOrigin(origin);
+        crop->Allocate(true);
+        crop->GetBufferPointer()[1] = 1;
+        auto writer = itk::ImageFileWriter<LabelImage>::New();
+        writer->SetFileName(path.toStdString());
+        writer->SetInput(crop);
+        writer->Update();
+        const auto decoded = ReadPulpCrop(path, source);
+        Check(
+            decoded->GetOrigin() == origin && decoded->GetDirection() == source.GetDirection() &&
+                decoded->GetBuffer()->GetPixel({ { 0, 0 } }) ==
+                    Mask::RLLine{ { 1, 0 }, { 1, 1 }, { 1, 0 } },
+            "Binary crop did not retain the CT grid and local indices"
+        );
+
+        // The first voxel is inside the CT, but the last one would be beyond its edge.
+        crop->SetOrigin(source.TransformIndexToPhysicalPoint<double>({ { 3, 0, 0 } }));
+        writer->Update();
+        try
+        {
+            (void)ReadPulpCrop(path, source);
+        }
+        catch (const std::runtime_error& error)
+        {
+            Check(
+                QString::fromUtf8(error.what()) == "EndoPlanner returned a crop outside the CT.",
+                "Unexpected crop rejection"
+            );
+            return;
+        }
+        throw std::runtime_error("Accepted a partially out-of-bounds canal crop");
+    }
+
+    void CheckImportRetry(const Image& source, const QString& path)
+    {
+        QEventLoop loop;
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+        DentalInferenceJob job;
+        int completions = 0;
+        bool cancelled = false;
+        bool succeeded = false;
+        job.completed = [&](Mask::Pointer result, QString error, bool wasCancelled) {
+            ++completions;
+            cancelled = wasCancelled;
+            succeeded = result && error.isEmpty();
+            loop.quit();
+        };
+        deadline.start(30000);
+        job.importToothSegMask(DentalInferenceJob::copyGeometry(source), path);
+        // The worker can finish reading, but delivery waits for this thread's event loop.
+        job.cancel();
+        loop.exec();
+        Check(completions == 1 && cancelled && !succeeded, "Cancelled import published a mask");
+        job.importToothSegMask(DentalInferenceJob::copyGeometry(source), path);
+        loop.exec();
+        Check(completions == 2 && !cancelled && succeeded, "Could not retry the cancelled import");
     }
 
     Mask::Pointer Import(Image::Pointer source, const QString& path, bool expectSuccess)
@@ -332,6 +428,13 @@ namespace
             const auto metadata = job.resultLabels();
             Check(job.isToothSeg(), "Imported mask must follow the tooth merge path");
             Check(metadata.size() == 32, "Missing tooth metadata");
+            PredictionClasses classes;
+            const auto decoded = ReadInferenceMask(path, *source, metadata, &classes);
+            Check(
+                decoded && classes.count() == 4 && classes[1] && classes[16] && classes[17] &&
+                    classes[32],
+                "File class tracking must precede palette mapping"
+            );
             std::set<unsigned short> ids;
             int toothClass = 1;
             for (const auto& item : metadata)
@@ -632,6 +735,7 @@ int main(int argc, char** argv)
         direction[1][0] = 1;
         source->SetDirection(direction);
         source->Allocate(true);
+        CheckCropReader(*source, temporary.filePath("crop.nii.gz"));
         auto labels = LabelImage::New();
         labels->CopyInformation(source);
         labels->SetRegions(region);
@@ -647,6 +751,7 @@ int main(int argc, char** argv)
         writer->SetInput(labels);
         writer->Update();
         Import(source, path, true);
+        CheckImportRetry(*source, path);
         labels->GetBufferPointer()[4] = 33;
         writer->SetFileName(temporary.filePath("invalid.nii.gz").toStdString());
         writer->Update();

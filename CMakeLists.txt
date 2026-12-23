@@ -165,6 +165,7 @@ if(SEGMENTATION_BUILD_TESTS)
     add_executable(ToothSegImportTest
         Tests/ToothSegImportTest.cpp
         UI/Adapters/DentalInferenceJob.cpp UI/Adapters/DentalInferenceJob.hpp
+        Backend/Segmentation/InferenceMaskReader.cpp
         Backend/Segmentation/MergeToothSeg.cpp
         Backend/Segmentation/PulpSegmentation.cpp
         Backend/Segmentation/LabelMetaData.cpp)
@@ -267,6 +268,7 @@ endif()
 if(SEGMENTATION_BUILD_TESTS AND SEGMENTATION_BUILD_DENTAL_INFERENCE)
     add_executable(DentalJobTest Tests/DentalJobTest.cpp
         UI/Adapters/DentalInferenceJob.cpp UI/Adapters/DentalInferenceJob.hpp
+        Backend/Segmentation/InferenceMaskReader.cpp
         Backend/Segmentation/MergeToothSeg.cpp
         Backend/Segmentation/LabelMetaData.cpp)
     target_link_libraries(DentalJobTest PRIVATE Qt6::Core Qt6::Gui ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})

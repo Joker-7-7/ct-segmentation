@@ -38,7 +38,5 @@ namespace Dicom::Viewer::Slicer
         static CoronalSliceData* New();
 
         void SetupCamera() noexcept override;
-
-        void SliceFromDicom() override;
     };
 }

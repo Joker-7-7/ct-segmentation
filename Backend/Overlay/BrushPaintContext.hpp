@@ -36,24 +36,25 @@ namespace Backend::Overlay
         ManualSegmentationManager* segmentationManager_ =
             nullptr; // Owned by the interactor's shared manager.
 
-    private:
+        // The watershed pipeline halves this window size to get its inclusive half-width.
+        static constexpr int WatershedWindowOffset = 5;
+
         template <typename SpanFunc> void PaintBrush2D(int x, int y, SpanFunc spanFunc);
         template <typename SpanFunc> void PaintBrush3D(int x, int y, int z, SpanFunc spanFunc);
     };
     template <typename SpanFunc>
     void BrushPaintContext::PaintBrush2D(int x, int y, SpanFunc spanFunc)
     {
-        int R = static_cast<int>(std::lround(settings_.GetRadius()));
-
-        auto brush = settings_.GetBrushMode();
+        const int radius = static_cast<int>(std::lround(settings_.GetRadius()));
+        const auto brush = settings_.GetBrushMode();
         if (eraseMode == false && brush == PaintbrushSettings::BrushMode::Adaptive2D)
         {
-            filterPipeline_.PrecomputeWatersheds(x, y, slice_, R + 5);
+            filterPipeline_.PrecomputeWatersheds(x, y, slice_, radius + WatershedWindowOffset);
         }
 
-        for (int j = y - R; j <= y + R; ++j)
+        for (int j = y - radius; j <= y + radius; ++j)
         {
-            auto [x1, x2] = spanFunc(j, x, y, R);
+            const auto [x1, x2] = spanFunc(j, x, y, radius);
             if (x1 > x2)
             {
                 continue;
@@ -68,19 +69,18 @@ namespace Backend::Overlay
     template <typename SpanFunc>
     void BrushPaintContext::PaintBrush3D(int x, int y, int z, SpanFunc spanFunc)
     {
-        int R = static_cast<int>(std::lround(settings_.GetRadius()));
-
-        auto brush = settings_.GetBrushMode();
+        const int radius = static_cast<int>(std::lround(settings_.GetRadius()));
+        const auto brush = settings_.GetBrushMode();
         if (eraseMode == false && brush == PaintbrushSettings::BrushMode::Adaptive3D)
         {
-            filterPipeline_.PrecomputeWatersheds(x, y, z, R + 5);
+            filterPipeline_.PrecomputeWatersheds(x, y, z, radius + WatershedWindowOffset);
         }
 
-        for (int z_proj = z - R; z_proj <= z + R; ++z_proj)
+        for (int z_proj = z - radius; z_proj <= z + radius; ++z_proj)
         {
-            for (int j_proj = y - R; j_proj <= y + R; ++j_proj)
+            for (int j_proj = y - radius; j_proj <= y + radius; ++j_proj)
             {
-                auto [x1, x2] = spanFunc(j_proj, z_proj, x, y, z, R);
+                const auto [x1, x2] = spanFunc(j_proj, z_proj, x, y, z, radius);
                 if (x1 > x2)
                 {
                     continue;

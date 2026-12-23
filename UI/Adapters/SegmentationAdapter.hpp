@@ -1,13 +1,20 @@
 #pragma once
+#include "DentalInferenceJob.hpp"
+#include "LabelListModel.hpp"
+#include "Backend/Layering/AbstractSliceItem.hpp"
+#include "Backend/SceneVtkItem.hpp"
+#include "Backend/Segmentation/ManualSegmentationManager.hpp"
+#include "UI/AsyncQueue.hpp"
+
 #include <QObject>
 #include <QPointer>
 #include <QVariantList>
-#include "Backend/Layering/AbstractSliceItem.hpp"
-#include "Backend/SceneVtkItem.hpp"
-#include "UI/AsyncQueue.hpp"
-#include "LabelListModel.hpp"
-#include "DentalInferenceJob.hpp"
+
 #include <boost/signals2/connection.hpp>
+
+#include <array>
+#include <memory>
+#include <vector>
 
 namespace UI::Adapters
 {
@@ -37,7 +44,6 @@ namespace UI::Adapters
         void brushChanged();
         void volumeOpened(QVariantList dimensions);
         void errorOccurred(QString message);
-
 
     public:
         SegmentationAdapter();
@@ -70,21 +76,35 @@ namespace UI::Adapters
         Q_INVOKABLE void OpenDicom(QString url, bool directory);
 
     private:
+        using DentalSource = SegmentationMask::VTK2ITKFilterType::Pointer;
+        using SliceItem = Dicom::Viewer::Slicer::AbstractSliceItem;
+        struct DentalResult;
+
+        std::array<SliceItem*, 3> sliceItems() const;
+        QVariantList loadStudy(const QString& url, bool directory); // Render thread only.
+        void finishOpen(const QVariantList& dimensions, const QString& error);
+        bool canStartDental() const;
+        void beginDental(QString status);
+        DentalSource dentalSourceForInput() const; // Render thread only.
+        bool acceptDentalInput(const DentalSource& source, const QString& error);
+        void onDentalCompleted(
+            DentalInferenceJob::Mask::Pointer mask, QString error, bool cancelled
+        );
+        void applyDentalResult(DentalResult result); // Render thread only.
         void RunPythonSegmentation(QString device, unsigned short toothId, bool withPulp = false);
         void FinishDental(QString error = {});
         void Queue(Task task);
         void ApplyBrush();
         void SyncLabels();
         void RefreshSlices(); // Render thread only.
-        QPointer<Dicom::Viewer::Slicer::AbstractSliceItem> axialSlice_, coronalSlice_,
-            sagittalSlice_;
+        QPointer<SliceItem> axialSlice_, coronalSlice_, sagittalSlice_;
         QPointer<SceneVtkItem> mainScene_;
         LabelListModel labels_;
         // Styles retain the manager until their VTK scene is destroyed.
         std::shared_ptr<ManualSegmentationManager> manager_;
         std::vector<boost::signals2::scoped_connection> connections_;
         std::unique_ptr<DentalInferenceJob> dentalJob_;
-        SegmentationMask::VTK2ITKFilterType::Pointer dentalSource_;
+        DentalSource dentalSource_;
         bool dentalRunning_ = false;
         bool dentalCancelRequested_ = false;
         QString dentalStatus_;

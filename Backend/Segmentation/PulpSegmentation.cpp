@@ -242,6 +242,40 @@ Mask::Pointer PlacePulpMask(
     return layer;
 }
 
+SegmentationMask PreparePulpLayer(
+    const Mask& teeth,
+    const Mask& prediction,
+    const LabelMetaData& label,
+    std::vector<LabelMetaData>& pendingLabels
+)
+{
+    const auto parent =
+        std::find_if(pendingLabels.begin(), pendingLabels.end(), [&label](const auto& item) {
+            return item.isTooth && item.toothClass == label.pulpForTooth;
+        });
+    if (parent == pendingLabels.end())
+    {
+        throw std::runtime_error("The selected tooth is no longer available.");
+    }
+
+    SegmentationMask layer;
+    layer.mask = PlacePulpMask(teeth, prediction, parent->label, label.label);
+    layer.dirtyLabels.insert(label.label);
+    const auto previous =
+        std::find_if(pendingLabels.begin(), pendingLabels.end(), [&label](const auto& item) {
+            return item.label == label.label;
+        });
+    if (previous == pendingLabels.end())
+    {
+        pendingLabels.push_back(label);
+    }
+    else if (previous->pulpForTooth != label.pulpForTooth)
+    {
+        throw std::runtime_error("The root canal label is no longer available.");
+    }
+    return layer;
+}
+
 std::map<unsigned short, SegmentationMask> PreparePulpLayers(
     const Mask& mergedTeeth, const PulpCrops& crops, std::vector<LabelMetaData>& pendingLabels
 )

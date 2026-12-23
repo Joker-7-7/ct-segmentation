@@ -1,7 +1,6 @@
 #include "BrushWatershedPipeline.h"
 
-#include <itkStatisticsImageFilter.h>
-#include <QDebug>
+#include <algorithm>
 
 BrushWatershedPipeline::BrushWatershedPipeline() :
     adf{ ADFType::New() },
@@ -95,39 +94,24 @@ void BrushWatershedPipeline::PrecomputeWatersheds(int x, int y, int z, int regio
 
     ManualSegmentationManager::TransformFromProjectionTo3D(ijkProjection, ijk3D, projectionType);
 
-    const int r = regionSize / 2;
-
-    // left border
-    int sx = std::max<int>(fullIndex[0], ijk3D[0] - r);
-    int sy = std::max<int>(fullIndex[1], ijk3D[1] - r);
-    int sz = std::max<int>(fullIndex[2], ijk3D[2] - r);
-
-    // right border
-    int ex = std::min<int>(fullIndex[0] + static_cast<int>(fullSize[0]) - 1, ijk3D[0] + r);
-    int ey = std::min<int>(fullIndex[1] + static_cast<int>(fullSize[1]) - 1, ijk3D[1] + r);
-    int ez = std::min<int>(fullIndex[2] + static_cast<int>(fullSize[2]) - 1, ijk3D[2] + r);
-
+    const int halfWidth = regionSize / 2;
     ImageType3D::IndexType start;
-    start[0] = sx;
-    start[1] = sy;
-    start[2] = sz;
-
     ImageType3D::SizeType size;
-    size[0] = ex - sx + 1;
-    size[1] = ey - sy + 1;
-    size[2] = ez - sz + 1;
-
-    ImageType3D::RegionType roi;
-    roi.SetIndex(start);
-    roi.SetSize(size);
+    for (unsigned int axis = 0; axis < 3; ++axis)
+    {
+        const int first = static_cast<int>(fullIndex[axis]);
+        const int last = first + static_cast<int>(fullSize[axis]) - 1;
+        start[axis] = std::max(first, ijk3D[axis] - halfWidth);
+        const int end = std::min(last, ijk3D[axis] + halfWidth);
+        size[axis] = end - start[axis] + 1;
+    }
 
     extractFilter->SetDirectionCollapseToSubmatrix();
     extractFilter->SetInput(img3D);
-    extractFilter->SetExtractionRegion(roi);
+    extractFilter->SetExtractionRegion(ImageType3D::RegionType(start, size));
     extractFilter->Modified();
 
     adf->SetInput(extractFilter->GetOutput());
-
 
     watershedFilter->Modified();
     watershedFilter->Update();

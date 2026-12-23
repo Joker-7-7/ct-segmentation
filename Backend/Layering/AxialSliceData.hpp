@@ -48,7 +48,5 @@ namespace Dicom::Viewer::Slicer
         static AxialSliceData* New();
 
         void SetupCamera() noexcept override;
-
-        void SliceFromDicom() override;
     };
 }

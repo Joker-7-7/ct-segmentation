@@ -2,12 +2,14 @@
 
 #include "UI/Adapters/SegmentationAdapter.hpp"
 #include <QCoreApplication>
+#include <QDir>
 #include <QImage>
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
 #include <vtkDataArray.h>
 #include <vtkImageData.h>
+#include <vtkNew.h>
 #include <vtkPointData.h>
 #include <algorithm>
 #include <cmath>
@@ -29,7 +31,8 @@ namespace Dicom::Viewer::Slicer
             {
                 auto* scalars = image ? image->GetPointData()->GetScalars() : nullptr;
                 if (!scalars || image->GetDimensions()[0] != width ||
-                    image->GetDimensions()[1] != height || scalars->GetNumberOfTuples() != width * height)
+                    image->GetDimensions()[1] != height ||
+                    scalars->GetNumberOfTuples() != width * height)
                 {
                     qCritical() << "Incomplete slice buffer on axis" << axis << "slice" << slice;
                     return false;
@@ -95,32 +98,93 @@ inline void checkSliceNavigation(QQuickWindow* window, UI::Adapters::Segmentatio
     {
         item->OnSliderChanged(target);
         item->dispatch_async([=](vtkRenderWindow*, QQuickVtkItem::vtkUserData) {
-            const bool ok = Dicom::Viewer::Slicer::SliceTestAccess::checkPixels(
-                *item->GetData(), target
+            const bool ok =
+                Dicom::Viewer::Slicer::SliceTestAccess::checkPixels(*item->GetData(), target);
+            QMetaObject::invokeMethod(
+                window,
+                [=] {
+                    if (!ok)
+                    {
+                        QCoreApplication::exit(1);
+                        return;
+                    }
+                    if (--*remaining == 0)
+                    {
+                        QObject::connect(
+                            window,
+                            &QQuickWindow::frameSwapped,
+                            window,
+                            [=] {
+                                checkRenderedSlices(window, adapter);
+                            },
+                            Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection)
+                        );
+                        window->update();
+                    }
+                },
+                Qt::QueuedConnection
             );
-            QMetaObject::invokeMethod(window, [=] {
-                if (!ok)
-                {
-                    QCoreApplication::exit(1);
-                    return;
-                }
-                if (--*remaining == 0)
-                {
-                    QObject::connect(
-                        window, &QQuickWindow::frameSwapped, window,
-                        [=] { checkRenderedSlices(window, adapter); },
-                        Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection)
-                    );
-                    window->update();
-                }
-            }, Qt::QueuedConnection);
         });
     }
+}
+
+// Read one file from the same synthetic series through an isolated pipeline.
+inline void checkSingleDicomFile(const QString& series)
+{
+    vtkNew<SceneVtkData> scene;
+    const auto url = QUrl::fromLocalFile(QDir(series).filePath("170.dcm"));
+    if (!scene->OpenSingleFile(url.toString()) || !scene->vtk2itk)
+    {
+        qFatal("Could not read the synthetic DICOM file");
+    }
+    const auto* image = scene->vtk2itk->GetOutput();
+    const SceneVtkData::ImageType3D::SizeType size{ { 550, 550, 1 } };
+    if (image->GetLargestPossibleRegion().GetSize() != size ||
+        image->GetPixel({ { 1, 2, 0 } }) != 106)
+    {
+        qFatal("Unexpected single-file dimensions, row order or intensity");
+    }
+}
+
+inline void checkImportCancellation(
+    QQuickWindow* window, UI::Adapters::SegmentationAdapter* adapter, const QString& series
+)
+{
+    const auto selected = adapter->labels()->activeLabel();
+    const auto missingFile = QDir(series).filePath("cancelled.nii.gz");
+    adapter->ImportToothSegMask(QUrl::fromLocalFile(missingFile).toString());
+    if (!adapter->busy() || !adapter->dentalRunning())
+    {
+        qCritical("The viewer did not start preparing a mask import");
+        QCoreApplication::exit(1);
+        return;
+    }
+
+    // Cancel before the geometry copy reaches the GUI. Opening the missing file would fail.
+    QObject::connect(
+        adapter,
+        &UI::Adapters::SegmentationAdapter::busyChanged,
+        window,
+        [window, adapter, selected] {
+            if (adapter->busy() || adapter->dentalRunning() || !adapter->ready() ||
+                adapter->dentalStatus() != "Cancelled" ||
+                adapter->labels()->activeLabel() != selected)
+            {
+                qCritical("Cancelled import did not restore the viewer");
+                QCoreApplication::exit(1);
+                return;
+            }
+            checkSliceNavigation(window, adapter);
+        },
+        Qt::SingleShotConnection
+    );
+    adapter->CancelDentalSegmentation();
 }
 
 // Exercise the deployed QML, OpenGL context, vtk-dicom and all three slice pipelines.
 inline void runViewerSmokeTest(QObject* root, const QString& series)
 {
+    checkSingleDicomFile(series);
     using UI::Adapters::SegmentationAdapter;
     auto* window = qobject_cast<QQuickWindow*>(root);
     auto* adapter = root->findChild<SegmentationAdapter*>();
@@ -133,25 +197,37 @@ inline void runViewerSmokeTest(QObject* root, const QString& series)
         qCritical("Timed out waiting for the synthetic CT to render");
         QCoreApplication::exit(1);
     });
-    QObject::connect(adapter, &SegmentationAdapter::errorOccurred, window, [](const QString& error) {
-        qCritical() << error;
-        QCoreApplication::exit(1);
-    });
     QObject::connect(
-        adapter, &SegmentationAdapter::volumeOpened, window, [window, adapter](const QVariantList& size) {
+        adapter,
+        &SegmentationAdapter::errorOccurred,
+        window,
+        [](const QString& error) {
+            qCritical() << error;
+            QCoreApplication::exit(1);
+        }
+    );
+    QObject::connect(
+        adapter,
+        &SegmentationAdapter::volumeOpened,
+        window,
+        [window, adapter, series](const QVariantList& size) {
             if (size != QVariantList{ 550, 550, 450 })
             {
                 qCritical() << "Unexpected synthetic CT dimensions" << size;
                 QCoreApplication::exit(1);
                 return;
             }
-            checkSliceNavigation(window, adapter);
+            checkImportCancellation(window, adapter, series);
         }
     );
     // Wait until all four VTK items have initialized on the render thread.
     QObject::connect(
-        window, &QQuickWindow::frameSwapped, adapter,
-        [adapter, series] { adapter->OpenDicom(QUrl::fromLocalFile(series).toString(), true); },
+        window,
+        &QQuickWindow::frameSwapped,
+        adapter,
+        [adapter, series] {
+            adapter->OpenDicom(QUrl::fromLocalFile(series).toString(), true);
+        },
         Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection)
     );
     window->update();

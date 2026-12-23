@@ -1,5 +1,7 @@
 #include "AsyncQueue.hpp"
 
+#include <utility>
+
 using namespace Viewer::UI::Adapters;
 
 void AsyncQueue::initialize(QQuickVtkItem* target) noexcept
@@ -7,22 +9,25 @@ void AsyncQueue::initialize(QQuickVtkItem* target) noexcept
     target_ = target;
 }
 
-void AsyncQueue::execute(Task task) noexcept
+void AsyncQueue::execute(Task task)
 {
-    Q_ASSERT(target_ != nullptr);
     dispatch_async(std::move(task));
 }
 
 void AsyncQueue::update() noexcept
 {
-    target_->forceUpdate();
+    if (target_)
+    {
+        target_->forceUpdate();
+    }
 }
 
-void AsyncQueue::dispatch_async(std::function<void()> callback)
+void AsyncQueue::dispatch_async(Task callback)
 {
-    auto wrapped = [task =
-                        std::move(callback)](vtkRenderWindow*, const QQuickVtkItem::vtkUserData&) {
-        task();
-    };
-    target_->dispatch_async(wrapped);
+    if (target_)
+    {
+        target_->dispatch_async([task = std::move(callback)](vtkRenderWindow*, const auto&) {
+            task();
+        });
+    }
 }

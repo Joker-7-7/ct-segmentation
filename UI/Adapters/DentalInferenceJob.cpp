@@ -1,19 +1,20 @@
 #include "DentalInferenceJob.hpp"
+#include "Backend/Segmentation/InferenceMaskReader.hpp"
 #include "Backend/Segmentation/MergeToothSeg.hpp"
+
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+
 #include <itkImageFileWriter.h>
-#include <itkImageFileReader.h>
-#include <bitset>
+
 #include <chrono>
-#include <cmath>
-#include <limits>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace
 {
@@ -136,9 +137,7 @@ void DentalInferenceJob::stopProcess(QProcess& process)
 #ifdef Q_OS_WIN
     if (&process == pythonWorker_ && process.processId() > 0)
     {
-        QProcess::execute(
-            "taskkill", { "/PID", QString::number(process.processId()), "/T", "/F" }
-        );
+        QProcess::execute("taskkill", { "/PID", QString::number(process.processId()), "/T", "/F" });
     }
 #endif
     if (process.state() != QProcess::NotRunning)
@@ -501,16 +500,21 @@ void DentalInferenceJob::submitPython()
                 processError_ = (processError_ + message).right(8192);
             }
         });
-        connect(worker, &QProcess::errorOccurred, this, [this, worker](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart)
-            {
-                pythonStopped(worker, worker->errorString());
+        connect(
+            worker,
+            &QProcess::errorOccurred,
+            this,
+            [this, worker](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart)
+                {
+                    pythonStopped(worker, worker->errorString());
+                }
+                else if (error == QProcess::WriteError && worker == pythonWorker_)
+                {
+                    stopProcess(*worker);
+                }
             }
-            else if (error == QProcess::WriteError && worker == pythonWorker_)
-            {
-                stopProcess(*worker);
-            }
-        });
+        );
         connect(worker, &QProcess::finished, this, [this, worker](int code) {
             pythonStopped(worker, QString("Segmentation worker stopped (exit %1).").arg(code));
         });
@@ -604,101 +608,12 @@ void DentalInferenceJob::loadResult(QString path, bool anatomyStage)
         QString error;
         Mask::Pointer result;
         PulpCrops crops;
-        std::bitset<33> found;
-        auto readMask = [&](const QString& file, bool crop) {
-            using LabelImage = itk::Image<unsigned short, 3>;
-            auto reader = itk::ImageFileReader<LabelImage>::New();
-            reader->SetFileName(file.toStdString());
-            reader->Update();
-            const auto image = reader->GetOutput();
-            const auto region = image->GetLargestPossibleRegion();
-            auto origin = source->GetOrigin();
-            if (crop)
-            {
-                // Snap NIfTI float coordinates to the original CT grid after validating them.
-                Image::IndexType first;
-                if (!source->TransformPhysicalPointToIndex(image->GetOrigin(), first) ||
-                    !source->GetLargestPossibleRegion().IsInside(
-                        Image::RegionType(first, region.GetSize())
-                    ))
-                {
-                    throw std::runtime_error("EndoPlanner returned a crop outside the CT.");
-                }
-                source->TransformIndexToPhysicalPoint(first, origin);
-            }
-            else if (region != source->GetLargestPossibleRegion())
-            {
-                throw std::runtime_error("Inference mask dimensions do not match the CT");
-            }
-            for (int a = 0; a < 3; ++a)
-            {
-                if (std::abs(image->GetSpacing()[a] - source->GetSpacing()[a]) > 1e-5 ||
-                    std::abs(image->GetOrigin()[a] - origin[a]) > 1e-3)
-                {
-                    throw std::runtime_error("Inference mask geometry does not match the CT");
-                }
-                for (int b = 0; b < 3; ++b)
-                {
-                    if (std::abs(image->GetDirection()[a][b] - source->GetDirection()[a][b]) > 1e-5)
-                    {
-                        throw std::runtime_error("Inference mask orientation does not match the CT"
-                        );
-                    }
-                }
-            }
-            const auto size = region.GetSize();
-            const auto start = region.GetIndex();
-            if (size[0] > std::numeric_limits<unsigned short>::max())
-            {
-                throw std::runtime_error("CT rows exceed the mask format capacity");
-            }
-            auto mask = Mask::New();
-            mask->CopyInformation(source);
-            mask->SetOrigin(origin);
-            mask->SetRegions(region);
-            mask->Allocate(true);
-            mask->SetOnTheFlyCleanup(true);
-            const auto pixels = image->GetBufferPointer();
-            for (std::size_t z = 0; z < size[2]; ++z)
-            {
-                for (std::size_t y = 0; y < size[1]; ++y)
-                {
-                    Mask::BufferType::IndexType index;
-                    index[0] = start[1] + y;
-                    index[1] = start[2] + z;
-                    auto& line = mask->GetBuffer()->GetPixel(index);
-                    line.clear();
-                    for (std::size_t x = 0; x < size[0]; ++x)
-                    {
-                        const auto value = pixels[(z * size[1] + y) * size[0] + x];
-                        if (value > (crop ? 1 : metadata.size()))
-                        {
-                            throw std::runtime_error(
-                                "Inference returned an unknown anatomical label"
-                            );
-                        }
-                        const unsigned short mapped =
-                            crop || !value ? value : metadata[value - 1].label;
-                        if (line.empty() == false && line.back().second == mapped)
-                        {
-                            ++line.back().first;
-                        }
-                        else
-                        {
-                            line.emplace_back(1, mapped);
-                            if ((withPulp || anatomyStage) && !crop && value)
-                            {
-                                found.set(value);
-                            }
-                        }
-                    }
-                }
-            }
-            return mask;
-        };
         try
         {
-            result = readMask(path, false);
+            PredictionClasses found;
+            result = ReadInferenceMask(
+                path, *source, metadata, (withPulp || anatomyStage) ? &found : nullptr
+            );
             if (anatomyStage && found.none())
             {
                 throw std::runtime_error("No dental anatomy was detected. Segmentation unchanged.");
@@ -718,7 +633,7 @@ void DentalInferenceJob::loadResult(QString path, bool anatomyStage)
                     {
                         const auto file =
                             directory.filePath(QString("pulp-%1.nii.gz").arg(toothClass));
-                        crops.emplace(toothClass, readMask(file, true));
+                        crops.emplace(toothClass, ReadPulpCrop(file, *source));
                     }
                 }
             }

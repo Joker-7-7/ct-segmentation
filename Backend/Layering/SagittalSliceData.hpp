@@ -38,7 +38,5 @@ namespace Dicom::Viewer::Slicer
         static SagittalSliceData* New();
 
         void SetupCamera() noexcept override;
-
-        void SliceFromDicom() override;
     };
 }

@@ -2,17 +2,14 @@
 
 #include "Backend/ThirdParty/QQuickVtkItem.h"
 
-#include <functional>
-
+#include <QPointer>
 #include <QtClassHelperMacros>
+
+#include <functional>
 
 namespace Viewer::UI::Adapters
 {
-    /**
-     * Intermidiate wrapper for delegating async VTK callbacks to #QQuickVtkItem::dispatch_async.
-     * Provides common communication point throught #Task and #execute.
-     * Abstracts the process of pushing async callbacks into VTK execution queue.
-     */
+    // The GUI thread submits work to a scene item owned by QML.
     class AsyncQueue
     {
         Q_DISABLE_COPY_MOVE(AsyncQueue)
@@ -43,7 +40,7 @@ namespace Viewer::UI::Adapters
          *
          * @param task Callback to be executed.
          */
-        void execute(Task task) noexcept;
+        void execute(Task task);
 
         /**
          * Forces the target renderer to update instantly.
@@ -52,10 +49,7 @@ namespace Viewer::UI::Adapters
          */
         void update() noexcept;
 
-        void dispatch_async(std::function<void()> callback);
-        /**
-         * Target renderer which accepts async events.
-         */
-        QQuickVtkItem* target_{ nullptr };
+        void dispatch_async(Task callback);
+        QPointer<QQuickVtkItem> target_;
     };
 }

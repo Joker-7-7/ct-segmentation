@@ -1,12 +1,17 @@
 #pragma once
-#include "Backend/Segmentation/ManualSegmentationManager.hpp"
 #include "Backend/Segmentation/PulpSegmentation.hpp"
+
+#include <QByteArray>
 #include <QObject>
 #include <QProcess>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
-#include <thread>
+
 #include <functional>
+#include <memory>
+#include <thread>
+#include <vector>
 
 // GUI-thread controller. IO runs in a joined worker. Inference processes only
 // see temporary files, never mutable image data or VTK objects.

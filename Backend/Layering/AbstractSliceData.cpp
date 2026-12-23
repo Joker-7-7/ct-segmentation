@@ -62,6 +62,23 @@ void AbstractSliceData::Init(vtkRenderWindow* renderWindow)
     SetupRender();
 }
 
+void AbstractSliceData::SliceFromDicom()
+{
+    auto* image = vtk2itk->GetOutput();
+    const auto& region = image->GetLargestPossibleRegion();
+    auto start = region.GetIndex();
+    auto size = region.GetSize();
+    const auto axis = static_cast<unsigned int>(projectionType);
+    start[axis] = size[axis] / 2;
+    size[axis] = 0;
+
+    extractFilter->SetDirectionCollapseToSubmatrix();
+    extractFilter->SetInput(image);
+    extractFilter->SetExtractionRegion(ImageType3D::RegionType(start, size));
+    extractFilter->Modified();
+    extractFilter->Update();
+}
+
 void AbstractSliceData::AddDataSet(VTK2ITKFilterType::Pointer reader)
 {
     RemoveDataSet();
@@ -221,11 +238,7 @@ void AbstractSliceData::SetSliceNumber(int slice)
     start[projectionIndex] = slice;
     size[projectionIndex] = 0;
 
-    ImageType3D::RegionType wholeImageRegion;
-    wholeImageRegion.SetSize(size);
-    wholeImageRegion.SetIndex(start);
-
-    extractFilter->SetExtractionRegion(wholeImageRegion);
+    extractFilter->SetExtractionRegion(ImageType3D::RegionType(start, size));
     UpdateSliceImage(itkToVtkFilter);
     UpdateSliceImage(itkToVtkOriginal);
     imgToColors_->Modified();

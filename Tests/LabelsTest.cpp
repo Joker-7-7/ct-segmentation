@@ -1,6 +1,7 @@
 #include "UI/Adapters/LabelListModel.hpp"
 #include "Backend/Segmentation/ManualSegmentationManager.hpp"
 #include "Backend/Segmentation/LabelMeshBuilder.hpp"
+#include "Backend/Overlay/BrushWatershedPipeline.h"
 #include "Backend/Overlay/PaintbrushInteractorStyle.hpp"
 #include <QCoreApplication>
 #include <vtkImageData.h>
@@ -10,7 +11,9 @@
 #include <vtkProperty.h>
 #include <vtkShaderProperty.h>
 #include <vtkUniforms.h>
+#include <array>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 
 void check(bool value, const char* message)
@@ -19,6 +22,98 @@ void check(bool value, const char* message)
     {
         throw std::runtime_error(message);
     }
+}
+
+void CheckPaintSpans()
+{
+    using Mask = SegmentationMask::RLE3Type;
+    SegmentationMask storage;
+    storage.mask = Mask::New();
+    storage.mask->SetRegions(Mask::RegionType({ { 5, 6, 7 } }, { { 8, 1, 1 } }));
+    storage.mask->Allocate(true);
+    auto& line = storage.mask->GetBuffer()->GetPixel({ { 6, 7 } });
+    const Mask::RLLine runs{ { 2, 0 }, { 3, 1 }, { 1, 2 }, { 2, 0 } };
+    const std::array<unsigned short, 8> original{ 0, 0, 1, 1, 1, 2, 0, 0 };
+
+    // Compare every clipped, empty and in-bounds span against a dense row.
+    for (int first = 4; first <= 13; ++first)
+    {
+        for (int last = 4; last <= 13; ++last)
+        {
+            for (unsigned short value = 0; value <= 3; ++value)
+            {
+                line = runs;
+                storage.dirtyLabels = { 9 };
+                auto expected = original;
+                std::set<unsigned short> dirty{ 9 };
+                for (int x = 5; x <= 12; ++x)
+                {
+                    if (first <= x && x <= last && expected[x - 5] != value)
+                    {
+                        dirty.insert(expected[x - 5]);
+                        dirty.insert(value);
+                        expected[x - 5] = value;
+                    }
+                }
+                dirty.erase(0);
+                const bool changed = storage.PaintSegment(6, 7, first, last, value);
+                check(changed == (expected != original), "incorrect span change flag");
+                check(storage.dirtyLabels == dirty, "incorrect dirty labels");
+                std::size_t offset = 0;
+                int previous = -1;
+                for (const auto& [count, label] : line)
+                {
+                    check(count && label != previous, "non-canonical painted row");
+                    previous = label;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        check(offset < expected.size() && expected[offset] == label, "wrong voxel");
+                        ++offset;
+                    }
+                }
+                check(offset == expected.size(), "incomplete painted row");
+            }
+        }
+    }
+}
+
+void CheckWatershedWindows()
+{
+    using Projection = ManualSegmentationManager::ProjectionType;
+    using Region = BrushWatershedPipeline::ImageType3D::RegionType;
+    auto volume = vtkSmartPointer<vtkImageData>::New();
+    volume->SetDimensions(40, 42, 44);
+    volume->AllocateScalars(VTK_FLOAT, 1);
+    auto* pixels = static_cast<float*>(volume->GetScalarPointer());
+    for (int i = 0; i < 40 * 42 * 44; ++i)
+    {
+        pixels[i] = static_cast<float>(i % 40);
+    }
+    auto reader = SegmentationMask::VTK2ITKFilterType::New();
+    reader->SetInput(volume);
+    reader->Update();
+
+    BrushWatershedPipeline pipeline;
+    pipeline.SetReader(reader);
+    const auto window = [&](Projection view, int x, int y, int slice, int width) {
+        pipeline.projectionType = view;
+        pipeline.PrecomputeWatersheds(x, y, slice, width);
+        return pipeline.GetFilter()->GetOutput()->GetLargestPossibleRegion();
+    };
+
+    // Both even and odd window parameters use inclusive bounds around the center.
+    const Region small({ { 14, 15, 16 } }, { { 11, 11, 11 } });
+    check(window(Projection::Axial, 19, 20, 21, 10) == small, "even watershed window");
+    check(window(Projection::Axial, 19, 20, 21, 11) == small, "odd watershed window");
+    check(
+        window(Projection::Coronal, 19, 21, 20, 37) == Region({ { 1, 2, 3 } }, { { 37, 37, 37 } }),
+        "coronal watershed axes"
+    );
+    check(
+        window(Projection::Sagittal, 41, 20, 0, 21) ==
+            Region({ { 0, 31, 10 } }, { { 11, 11, 21 } }),
+        "sagittal watershed clipping"
+    );
 }
 
 bool HasHighlight(vtkActor* actor)
@@ -185,6 +280,8 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     try
     {
+        CheckPaintSpans();
+        CheckWatershedWindows();
         CheckToothSurface();
         CheckLabelGroups();
         LabelListModel model;

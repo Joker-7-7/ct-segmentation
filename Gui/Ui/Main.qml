@@ -36,7 +36,7 @@ ApplicationWindow {
     palette.toolTipText: Theme.text
 
     property var dimensions: [1, 1, 1]
-    readonly property var active: adapter.labels.activeItem
+    readonly property var activeLabelDetails: adapter.labels.activeItem
     readonly property bool hasLabel: adapter.ready && adapter.labels.activeLabel !== 0
 
     header: App.ToolBar {
@@ -86,21 +86,7 @@ ApplicationWindow {
                 const row = Math.floor((height - gap) / 2);
                 const right = index % 2 === 1;
                 const bottom = index >= 2;
-                return Qt.rect(right ? col + gap : 0, bottom ? row + gap : 0,
-                               right ? width - gap - col : col, bottom ? height - gap - row : row);
-            }
-
-            component StudyPane: ViewPane {
-                required property int paneIndex
-                readonly property rect bounds: workspace.paneBounds(paneIndex)
-                expanded: bar.expanded === paneIndex
-                x: bounds.x
-                y: bounds.y
-                width: bounds.width
-                height: bounds.height
-                z: expanded ? 1 : 0
-                enabled: adapter.ready && !adapter.busy && (bar.expanded < 0 || expanded)
-                onToggleExpanded: bar.expanded = expanded ? -1 : paneIndex
+                return Qt.rect(right ? col + gap : 0, bottom ? row + gap : 0, right ? width - gap - col : col, bottom ? height - gap - row : row);
             }
 
             StudyPane {
@@ -215,6 +201,19 @@ ApplicationWindow {
         }
     }
 
+    component StudyPane: ViewPane {
+        required property int paneIndex
+        readonly property rect bounds: workspace.paneBounds(paneIndex)
+        expanded: bar.expanded === paneIndex
+        x: bounds.x
+        y: bounds.y
+        width: bounds.width
+        height: bounds.height
+        z: expanded ? 1 : 0
+        enabled: adapter.ready && !adapter.busy && (bar.expanded < 0 || expanded)
+        onToggleExpanded: bar.expanded = expanded ? -1 : paneIndex
+    }
+
     footer: Rectangle {
         color: Theme.panel
         implicitHeight: adapter.busy && adapter.ready ? 52 : 36
@@ -233,7 +232,7 @@ ApplicationWindow {
                 implicitWidth: 10
                 implicitHeight: 10
                 radius: 5
-                color: adapter.ready ? (root.active.labelColor ?? Theme.muted) : Theme.muted
+                color: adapter.ready ? (root.activeLabelDetails.labelColor ?? Theme.muted) : Theme.muted
             }
             BusyIndicator {
                 visible: running
@@ -243,7 +242,7 @@ ApplicationWindow {
             }
             Label {
                 visible: !adapter.busy
-                text: !adapter.ready ? qsTr("No study open") : (root.active.caption ?? qsTr("No label selected"))
+                text: !adapter.ready ? qsTr("No study open") : (root.activeLabelDetails.caption ?? qsTr("No label selected"))
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 Layout.maximumWidth: 240
@@ -251,10 +250,8 @@ ApplicationWindow {
             }
             Label {
                 visible: root.hasLabel && !adapter.busy
-                color: root.active.labelVisible ? Theme.secondary : Theme.danger
-                text: !root.active.labelVisible ? qsTr("Hidden · editing disabled")
-                    : adapter.tool === 0 ? qsTr("Navigate")
-                    : (adapter.tool === 1 ? qsTr("Brush") : qsTr("Eraser")) + "  ·  " + adapter.brushRadius + qsTr(" vox  ·  Wheel adjusts radius")
+                color: root.activeLabelDetails.labelVisible ? Theme.secondary : Theme.danger
+                text: !root.activeLabelDetails.labelVisible ? qsTr("Hidden · editing disabled") : adapter.tool === 0 ? qsTr("Navigate") : (adapter.tool === 1 ? qsTr("Brush") : qsTr("Eraser")) + "  ·  " + adapter.brushRadius + qsTr(" vox  ·  Wheel adjusts radius")
             }
             Label {
                 text: !adapter.ready ? "" : adapter.dentalStatus
@@ -265,7 +262,9 @@ ApplicationWindow {
                 horizontalAlignment: adapter.busy ? Text.AlignLeft : Text.AlignRight
                 ToolTip.visible: statusHover.hovered && truncated
                 ToolTip.text: text
-                HoverHandler { id: statusHover }
+                HoverHandler {
+                    id: statusHover
+                }
             }
             AppButton {
                 text: qsTr("Cancel")
@@ -325,9 +324,7 @@ ApplicationWindow {
         acceptText: qsTr("Import mask")
         onAccepted: adapter.ImportToothSegMask(toothMaskFile.selectedFile.toString())
     }
-    readonly property string pythonNotice: Qt.platform.os === "osx"
-        ? qsTr("Requires the optional ToothSeg Python environment and model weights.")
-        : qsTr("The first run may install Python dependencies.")
+    readonly property string pythonNotice: Qt.platform.os === "osx" ? qsTr("Requires the optional ToothSeg Python environment and model weights.") : qsTr("The first run may install Python dependencies.")
     NoticeDialog {
         id: allStructuresDialog
         title: qsTr("Segment all structures")
@@ -352,7 +349,7 @@ ApplicationWindow {
     NoticeDialog {
         id: pulpDialog
         title: qsTr("Segment root canals")
-        message: qsTr("Run EndoPlanner on %1 for tooth class %2? The pulp chamber and canals share one editable layer. A successful run replaces any previous canal edits for this tooth. Review the result on the CT slices.").arg(bar.deviceName).arg(root.active.toothClass ?? "")
+        message: qsTr("Run EndoPlanner on %1 for tooth class %2? The pulp chamber and canals share one editable layer. A successful run replaces any previous canal edits for this tooth. Review the result on the CT slices.").arg(bar.deviceName).arg(root.activeLabelDetails.toothClass ?? "")
         acceptText: qsTr("Segment canals")
         onAccepted: adapter.RunPulpSegmentation(bar.device)
     }

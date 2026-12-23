@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 import QtQuick.Layouts
@@ -75,7 +77,9 @@ Rectangle {
                 }
             }
         }
-        Item { Layout.fillWidth: true }
+        Item {
+            Layout.fillWidth: true
+        }
         Rectangle {
             implicitWidth: toolRow.implicitWidth + 8
             implicitHeight: 42
@@ -100,7 +104,9 @@ Rectangle {
                 }
             }
         }
-        Item { Layout.fillWidth: true }
+        Item {
+            Layout.fillWidth: true
+        }
         Row {
             spacing: 3
             AppButton {
@@ -168,7 +174,9 @@ Rectangle {
                     enabled: (root.segmentation.labels.activeItem.toothClass ?? 0) > 0
                     onTriggered: root.segmentPulp()
                 }
-                Controls.MenuSeparator { visible: root.supportsCuda }
+                Controls.MenuSeparator {
+                    visible: root.supportsCuda
+                }
                 Controls.MenuItem {
                     visible: root.supportsCuda
                     text: "CPU"

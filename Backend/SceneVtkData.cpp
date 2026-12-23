@@ -1,29 +1,23 @@
 #include "SceneVtkData.hpp"
 #include "Backend/DicomRenderModule/SceneInteractionParameters/LayersConfiguration.hpp"
 #include "Backend/ThirdParty/String.hpp"
-#include "LogDuration.h"
 
-#include <vtkNew.h>
-#include <vtkProperty.h>
-#include <vtkRenderer.h>
-#include <vtkPiecewiseFunction.h>
-#include <vtkColorTransferFunction.h>
-#include <vtkGPUVolumeRayCastMapper.h>
-#include <vtkGlobFileNames.h>
-#include <vtkDICOMDirectory.h>
-#include <vtkDICOMImageReader.h>
-#include <vtkPNGWriter.h>
-
-#include <vtkPolyDataMapper.h>
-#include <vtkVolumeProperty.h>
-#include <vtkMarchingCubes.h>
-#include <vtkSphereSource.h>
-#include <vtkDICOMUtilities.h>
-#include <vtkStringArray.h>
-#include <vtkImageCast.h>
-
-#include <itkSignedMaurerDistanceMapImageFilter.h>
+#include <QDebug>
 #include <QDir>
+
+#include <vtkColorTransferFunction.h>
+#include <vtkDICOMReader.h>
+#include <vtkDICOMUtilities.h>
+#include <vtkImageCast.h>
+#include <vtkImageData.h>
+#include <vtkInteractorStyleTrackballCamera.h>
+#include <vtkNew.h>
+#include <vtkPiecewiseFunction.h>
+#include <vtkRenderer.h>
+#include <vtkStringArray.h>
+#include <vtkVolumeCollection.h>
+
+#include <utility>
 
 SceneVtkData::SceneVtkData() :
     _backgroundColor{ 0.055, 0.082, 0.125 },
@@ -102,7 +96,7 @@ void SceneVtkData::SetupReader(vtkSmartPointer<vtkImageReader2> reader)
 
 bool SceneVtkData::OpenDirectory(QString directory)
 {
-    qInfo() << "Opening DICOM directory by path:" << directory;
+    qInfo() << "Opening DICOM directory";
 
     const QString path = Viewer::Utils::String::WithoutUrlPrefix(directory);
     const QDir root(path);
@@ -110,11 +104,10 @@ bool SceneVtkData::OpenDirectory(QString directory)
     auto dcmFiles = vtkSmartPointer<vtkStringArray>::New();
     for (const QFileInfo& info : files)
     {
-        const QString currentPath = info.absoluteFilePath();
-        std::string currentPathStd = currentPath.toStdString();
-        if (vtkDICOMUtilities::IsDICOMFile(currentPathStd.c_str()))
+        const auto file = info.absoluteFilePath().toStdString();
+        if (vtkDICOMUtilities::IsDICOMFile(file.c_str()))
         {
-            dcmFiles->InsertNextValue(std::move(currentPathStd));
+            dcmFiles->InsertNextValue(file);
         }
     }
 
@@ -126,38 +119,22 @@ bool SceneVtkData::OpenDirectory(QString directory)
 
     vtkNew<vtkDICOMReader> reader;
     reader->SetFileNames(dcmFiles);
-    reader->SetMemoryRowOrderToFileNative();
-    reader->Update();
-    if (reader->GetErrorCode() != 0 || reader->GetOutput()->GetNumberOfPoints() == 0)
-    {
-        return false;
-    }
-
-    vtkNew<vtkImageCast> cast;
-    cast->SetInputConnection(reader->GetOutputPort());
-    cast->SetOutputScalarTypeToFloat();
-    cast->Update();
-
-    vtk2itk = VTK2ITKFilterType::New();
-
-    vtk2itk->SetInput(cast->GetOutput());
-    vtk2itk->Update();
-    return true;
-
+    return ReadDicom(std::move(reader));
 }
 
 bool SceneVtkData::OpenSingleFile(QString singleFile)
 {
-    vtkSmartPointer<vtkImageReader2> dataSet = nullptr;
-    // Open file
-    QString fileName = Viewer::Utils::String::WithoutUrlPrefix(singleFile);
+    const auto path = Viewer::Utils::String::WithoutUrlPrefix(singleFile);
+    vtkNew<vtkDICOMReader> reader;
+    reader->SetFileName(path.toStdString().c_str());
+    return ReadDicom(std::move(reader));
+}
 
-    vtkNew<vtkDICOMReader> fileReader;
-    fileReader->SetFileName(fileName.toStdString().c_str());
-    fileReader->SetMemoryRowOrderToFileNative();
-    fileReader->Update();
-
-    return CheckReader(std::move(fileReader), dataSet);
+bool SceneVtkData::ReadDicom(vtkSmartPointer<vtkDICOMReader> reader)
+{
+    reader->SetMemoryRowOrderToFileNative();
+    reader->Update();
+    return CheckReader(std::move(reader), nullptr);
 }
 
 bool SceneVtkData::CheckReader(
@@ -169,20 +146,19 @@ bool SceneVtkData::CheckReader(
         dataSet = reader;
     }
 
-    // Add data set to 3D view
-    if (dataSet)
+    if (!dataSet)
     {
-        vtkNew<vtkImageCast> cast;
-        cast->SetInputConnection(dataSet->GetOutputPort());
-        cast->SetOutputScalarTypeToFloat();
-        cast->Update();
-        vtk2itk = VTK2ITKFilterType::New();
-        vtk2itk->SetInput(cast->GetOutput());
-        vtk2itk->Update();
-        return true;
+        return false;
     }
 
-    return false;
+    vtkNew<vtkImageCast> cast;
+    cast->SetInputConnection(dataSet->GetOutputPort());
+    cast->SetOutputScalarTypeToFloat();
+    cast->Update();
+    vtk2itk = VTK2ITKFilterType::New();
+    vtk2itk->SetInput(cast->GetOutput());
+    vtk2itk->Update();
+    return true;
 }
 
 void SceneVtkData::CreateRepresentations() noexcept

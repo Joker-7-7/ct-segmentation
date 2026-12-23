@@ -99,7 +99,7 @@ namespace Dicom::Viewer::Slicer
 
         virtual void SetupCamera() noexcept = 0;
 
-        virtual void SliceFromDicom() = 0;
+        virtual void SliceFromDicom();
 
         vtkSmartPointer<Backend::Overlay::PaintbrushInteractorStyle> GetPaintStyle() const;
 

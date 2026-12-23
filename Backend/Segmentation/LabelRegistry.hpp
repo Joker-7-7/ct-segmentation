@@ -3,7 +3,9 @@
 #include "LabelMetadataStore.hpp"
 #include <vtkRenderer.h>
 #include <vtkActor.h>
+#include <vtkSmartPointer.h>
 #include <map>
+#include <set>
 
 // Owns scene actors. All methods run on the render thread.
 class LabelRegistry
