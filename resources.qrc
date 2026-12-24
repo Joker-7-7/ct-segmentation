@@ -4,6 +4,7 @@
         <file alias="AppButton.qml">Gui/Ui/AppButton.qml</file>
         <file alias="AppMenu.qml">Gui/Ui/AppMenu.qml</file>
         <file alias="BrushSettings.qml">Gui/Ui/BrushSettings.qml</file>
+        <file alias="ExportDialog.qml">Gui/Ui/ExportDialog.qml</file>
         <file alias="LabelPicker.qml">Gui/Ui/LabelPicker.qml</file>
         <file alias="NoticeDialog.qml">Gui/Ui/NoticeDialog.qml</file>
         <file alias="SegmentationsBrowser.qml">Gui/Ui/SegmentationsBrowser.qml</file>

@@ -16,7 +16,7 @@ Install-Archive 'https://github.com/dgobbi/vtk-dicom/archive/d29a996ab2a49375a59
     '11526c861cc7778462ec1107b0457d3255f7ff00a0c46d98bd54000901659a2d' "$work/vtk/Remote/vtkDICOM"
 $vtkModules = @(
     'DICOM', 'GUISupportQt', 'InteractionImage', 'InteractionStyle',
-    'InteractionWidgets', 'IOImage', 'ImagingColor', 'ImagingSources', 'ImagingStencil', 'ImagingGeneral',
+    'InteractionWidgets', 'IOImage', 'IOGeometry', 'IOPLY', 'ImagingColor', 'ImagingSources', 'ImagingStencil', 'ImagingGeneral',
     'RenderingAnnotation', 'RenderingFreeType', 'RenderingImage', 'RenderingOpenGL2',
     'RenderingVolumeOpenGL2', 'CommonComputationalGeometry'
 )

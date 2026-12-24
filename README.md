@@ -44,7 +44,7 @@ The [Windows build](.github/workflows/test.yml) saves Qt, Boost, ONNX Runtime an
 
 #### Building from source
 
-1. Install CMake 3.20 or newer, a C++17 compiler, Qt 6 (Core, Quick, Network), VTK with GUISupportQt and vtk-dicom, ITK with VtkGlue, and Boost 1.85 or newer.
+1. Install CMake 3.20 or newer, a C++17 compiler, Qt 6 (Core, Quick, Network), VTK with GUISupportQt, IOGeometry, IOPLY and vtk-dicom, ITK with VtkGlue, and Boost 1.85 or newer.
 2. Clone the repository and run the following commands from its root:
 
    ```powershell
@@ -82,7 +82,19 @@ The history has a 64 MiB budget for stored changes. The oldest complete steps ex
 
 The project contains label names, colors, visibility, selection, tooth classes, manual edits and independent pulp and canal layers. It keeps the original CT external. The reader checks the DICOM identifiers and frame order, the physical grid and the integrity of each mask before replacing the current segmentation. A failed save preserves the previous project. Opening another volume, loading a project or closing the window prompts you to discard unsaved changes or cancel.
 
-Version 1 uses a compact JSON manifest on the first line and a sequence of compressed NIfTI masks. The main mask stores palette IDs. Each canal label in manifest order has a binary crop with its own physical origin. Each member starts with its decimal byte length and a newline, followed by the gzip data and a 32-byte SHA-256 digest of the manifest and all length lines and payloads so far. The project is unencrypted. Treat segmentation data and user-entered names as sensitive. Standalone segmentation export is not implemented.
+Version 1 uses a compact JSON manifest on the first line and a sequence of compressed NIfTI masks. The main mask stores palette IDs. Each canal label in manifest order has a binary crop with its own physical origin. Each member starts with its decimal byte length and a newline, followed by the gzip data and a 32-byte SHA-256 digest of the manifest and all length lines and payloads so far. The project is unencrypted. Treat segmentation data and user-entered names as sensitive.
+
+### Exporting masks and surfaces
+
+Choose **Project → Export segmentation…** and select a format. **Active label** writes a single file, even if the selected label is hidden. For **Visible labels** or **All labels, including hidden**, choose a parent folder. Each batch creates a new subfolder such as `segmentation-ply` or `segmentation-ply-2`. Empty labels are skipped. The accompanying `labels.json` maps label IDs to names, colors, tooth classes, canal associations, files and mask values.
+
+| Format | Output |
+|---|---|
+| NIfTI (`.nii.gz` or `.nii`) | A uint16 mask on the original CT grid. A single label uses 0 and 1. A batch stores the main labels in `segmentation.nii.gz` or `segmentation.nii` with background 0 and the project's palette IDs. Each canal layer has a separate binary mask on the same grid so it can overlap a tooth. |
+| STL (`.stl`) | One binary surface per label in DICOM patient coordinates (LPS, millimeters). Select millimeters in the receiving application. |
+| PLY (`.ply`) | One binary surface per label in the same coordinates, with the label's RGB color on each vertex. |
+
+Use the manifest to interpret IDs. The ToothSeg importer expects a different mapping based on tooth classes. For uncompressed NIfTI, allow two bytes per CT voxel **per mask**. Export runs in the background. **Cancel** takes effect between files or before publishing the result. Export leaves the project path, unsaved edits and undo history intact. Use **Save project** to resume editing later.
 
 ### Automatic segmentation
 

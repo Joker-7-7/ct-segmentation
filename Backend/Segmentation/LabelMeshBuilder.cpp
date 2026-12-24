@@ -2,6 +2,8 @@
 
 #include <vtkImageData.h>
 #include <vtkImageTransform.h>
+#include <vtkMatrix3x3.h>
+#include <vtkReverseSense.h>
 #include <vtkCellArray.h>
 #include <vtkFloatArray.h>
 #include <vtkNew.h>
@@ -166,7 +168,8 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
     const std::set<unsigned short>& requested,
     const std::set<unsigned short>& teeth,
     bool pulp,
-    const std::set<unsigned short>& tiledLabels
+    const std::set<unsigned short>& tiledLabels,
+    Layout layout
 )
 {
     const auto& mask = storage.mask;
@@ -187,7 +190,7 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
     Meshes rebuilt;
     std::map<unsigned short, Bounds> bounds;
     auto full = requested;
-    if (!pulp && !storage.dirtyBounds.Empty())
+    if (layout == Layout::Display && !pulp && !storage.dirtyBounds.Empty())
     {
         for (const auto id : tiledLabels)
         {
@@ -349,12 +352,25 @@ LabelMeshBuilder::Meshes LabelMeshBuilder::Build(
             vtkNew<vtkImageData> geometry;
             SetGeometry(*geometry, *mask);
             vtkImageTransform::TransformPointSet(geometry, mesh);
-            SplitSurface(*surface, *mesh, volume, update);
+            if (layout == Layout::Display)
+            {
+                SplitSurface(*surface, *mesh, volume, update);
+                continue;
+            }
+            // Export the connected mesh before tiling duplicates boundary vertices.
+            // vtkImageTransform flips normals with the determinant of a mirrored CT basis.
+            if (geometry->GetDirectionMatrix()->Determinant() < 0)
+            {
+                vtkNew<vtkReverseSense> reverse;
+                reverse->SetInputData(mesh);
+                reverse->ReverseCellsOn();
+                reverse->ReverseNormalsOn();
+                reverse->Update();
+                update.pieces.emplace(Whole, reverse->GetOutput());
+                continue;
+            }
         }
-        else
-        {
-            update.pieces.emplace(Whole, mesh);
-        }
+        update.pieces.emplace(Whole, mesh);
     }
     return rebuilt;
 }

@@ -4,6 +4,7 @@
 #include "Backend/Layering/AbstractSliceItem.hpp"
 #include "Backend/SceneVtkItem.hpp"
 #include "Backend/Segmentation/ManualSegmentationManager.hpp"
+#include "Backend/Segmentation/SegmentationExport.hpp"
 #include "UI/AsyncQueue.hpp"
 
 #include <QObject>
@@ -34,6 +35,7 @@ namespace UI::Adapters
         Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
         Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
         Q_PROPERTY(bool projectRunning READ projectRunning NOTIFY busyChanged)
+        Q_PROPERTY(bool exportRunning READ exportRunning NOTIFY busyChanged)
         Q_PROPERTY(bool modified READ modified NOTIFY modifiedChanged)
         Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
         Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
@@ -78,6 +80,7 @@ namespace UI::Adapters
         bool ready() const;
         bool busy() const;
         bool projectRunning() const;
+        bool exportRunning() const;
         bool modified() const;
         bool canUndo() const;
         bool canRedo() const;
@@ -86,6 +89,8 @@ namespace UI::Adapters
         QUrl projectFile() const;
         Q_INVOKABLE void SaveProject(QUrl url);
         Q_INVOKABLE void LoadProject(QUrl url);
+        Q_INVOKABLE void ExportSegmentation(QUrl destination, QString suffix, QString scope);
+        Q_INVOKABLE void CancelExport();
         int tool() const;
         int brushShape() const;
         int brushRadius() const;
@@ -102,7 +107,8 @@ namespace UI::Adapters
         enum class ProjectAction
         {
             Save,
-            Load
+            Load,
+            Export
         };
 
         std::array<SliceItem*, 3> sliceItems() const;
@@ -114,7 +120,8 @@ namespace UI::Adapters
         QString refreshDisplay(); // Render thread only.
         void publishLabels(std::vector<LabelMetaData> labels, unsigned short selected);
         void setProjectFile(const QUrl& url);
-        void startProject(QUrl url, ProjectAction action);
+        void startProject(QUrl url, ProjectAction action, SegmentationExport::Options options = {});
+        void runProjectIO(const std::shared_ptr<ProjectTask>& task); // I/O worker only.
         void completeProject(const std::shared_ptr<ProjectTask>& task);
         void reportProjectError(const QString& error);
         void finishProject(const QUrl& file, const QString& error, bool newerEdits = false);
@@ -149,6 +156,7 @@ namespace UI::Adapters
         std::shared_ptr<ManualSegmentationManager> manager_;
         std::vector<boost::signals2::scoped_connection> connections_;
         QThreadPool projectIO_;
+        std::shared_ptr<ProjectTask> exporting_;
         QUrl projectFile_;
         SegmentationHistory::State history_;
         quint64 savedState_ = 0;

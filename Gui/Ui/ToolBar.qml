@@ -21,6 +21,7 @@ Rectangle {
     signal saveProject
     signal saveProjectAs
     signal loadProject
+    signal exportSegmentation
     signal importMask
     signal segmentAll
     signal segmentVolume
@@ -102,6 +103,11 @@ Rectangle {
                 Controls.MenuItem {
                     text: qsTr("Save project as…")
                     onTriggered: root.saveProjectAs()
+                }
+                Controls.MenuSeparator {}
+                Controls.MenuItem {
+                    text: qsTr("Export segmentation…")
+                    onTriggered: root.exportSegmentation()
                 }
             }
         }

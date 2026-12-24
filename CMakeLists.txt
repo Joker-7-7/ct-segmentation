@@ -21,7 +21,7 @@ find_package(Qt6 REQUIRED COMPONENTS
 find_package(Boost 1.85.0 REQUIRED)
 find_package(VTK REQUIRED COMPONENTS
     CommonComputationalGeometry GUISupportQt InteractionImage InteractionStyle
-    InteractionWidgets IOImage ImagingColor ImagingSources ImagingStencil ImagingGeneral
+    InteractionWidgets IOImage IOGeometry IOPLY ImagingColor ImagingSources ImagingStencil ImagingGeneral
     RenderingAnnotation RenderingFreeType RenderingImage RenderingOpenGL2
     RenderingVolumeOpenGL2
 )
@@ -196,6 +196,18 @@ if(SEGMENTATION_BUILD_TESTS)
     target_link_libraries(SegmentationProjectTest PRIVATE Qt6::Core Qt6::Gui
         ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})
     add_test(NAME segmentation-project COMMAND SegmentationProjectTest)
+    add_executable(SegmentationExportTest
+        Tests/SegmentationExportTest.cpp
+        Backend/Segmentation/SegmentationExport.cpp
+        Backend/Segmentation/SegmentationProjectIO.cpp
+        Backend/Segmentation/InferenceMaskReader.cpp
+        Backend/Segmentation/LabelMetaData.cpp
+        Backend/Segmentation/SegmentationMask.cpp
+        Backend/Segmentation/LabelMeshBuilder.cpp)
+    target_link_libraries(SegmentationExportTest PRIVATE Qt6::Core Qt6::Gui
+        ${ITK_LIBRARIES} ${SEGMENTATION_VTK_LIBRARIES})
+    vtk_module_autoinit(TARGETS SegmentationExportTest MODULES ${SEGMENTATION_VTK_LIBRARIES})
+    add_test(NAME segmentation-export COMMAND SegmentationExportTest)
 endif()
 
 if(APPLE)

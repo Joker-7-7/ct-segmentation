@@ -201,6 +201,7 @@ Skip directories listed in [.clang-format-ignore](../.clang-format-ignore) when 
 |---|---|
 | Labels, brushes, visibility, or meshes | Run [segmentation-labels](../Tests/LabelsTest.cpp). Check mask boundaries, active label removal, repeated commands, and update counts |
 | Mask loading or merging | Run [toothseg-import](../Tests/ToothSegImportTest.cpp). Check incompatible geometry, an unknown class, and overlap with manual labels |
+| Project files or standalone export | Run [segmentation-project](../Tests/SegmentationProjectTest.cpp) and [segmentation-export](../Tests/SegmentationExportTest.cpp). Check physical coordinates, overlapping layers, selection, cancellation and existing files |
 | Background operations | Check startup failure, cancellation, retry, and late responses. With tests and native inference enabled, run [DentalJobTest](../Tests/DentalJobTest.cpp) separately with an input volume, model directory, and reference mask |
 | QML or a C++ API exposed to QML | Open the affected component. Check bindings after C++ updates, user input, disabled actions, and QML engine diagnostics |
 | Slice rendering | In a test build, run `Segmentation --smoke-test <series-directory>` with a series from [MakeDicomSeries.py](../Tests/MakeDicomSeries.py). The [smoke test](../Tests/ViewerSmokeTest.hpp) expects a specific gradient |
@@ -217,7 +218,7 @@ cmake --build out/ci --config Release
 ctest --test-dir out/ci -C Release --output-on-failure --no-tests=error --timeout 120
 ```
 
-The project registers `segmentation-labels`, `toothseg-import`, `dicom-geometry` and `segmentation-project`
+The project registers `segmentation-labels`, `toothseg-import`, `dicom-geometry`, `segmentation-project` and `segmentation-export`
 with [CTest](https://cmake.org/cmake/help/v3.20/manual/ctest.1.html).
 Tests that use models need a separate environment. See the [README](../README.md#tests).
 

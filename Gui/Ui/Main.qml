@@ -39,7 +39,7 @@ ApplicationWindow {
     readonly property var activeLabelDetails: adapter.labels.activeItem
     readonly property bool hasLabel: adapter.ready && adapter.labels.activeLabel !== 0
     readonly property bool historyShortcutsEnabled: adapter.ready && !adapter.busy && !root.Overlay.overlay.visible && !(activeFocusItem instanceof TextInput) && !(activeFocusItem instanceof TextEdit)
-    readonly property bool showProgress: adapter.projectRunning || adapter.dentalRunning
+    readonly property bool showProgress: adapter.projectRunning || adapter.dentalRunning || adapter.exportRunning
     property bool discardOnClose: false
 
     function confirmReplacement(action) {
@@ -56,6 +56,10 @@ ApplicationWindow {
             saveFile.open();
         else
             adapter.SaveProject(adapter.projectFile);
+    }
+
+    function exportSegmentation(destination: url): void {
+        adapter.ExportSegmentation(destination, exportDialog.suffix, exportDialog.scope);
     }
 
     onClosing: function (close) {
@@ -78,6 +82,7 @@ ApplicationWindow {
         onSaveProject: root.saveProject()
         onSaveProjectAs: saveFile.open()
         onLoadProject: projectFile.open()
+        onExportSegmentation: exportDialog.open()
         onImportMask: toothMaskFile.open()
         onSegmentAll: allStructuresDialog.open()
         onSegmentVolume: replaceDialog.open()
@@ -100,12 +105,12 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: [StandardKey.Save]
-        enabled: adapter.ready && !adapter.busy && !discardDialog.visible
+        enabled: adapter.ready && !adapter.busy && !discardDialog.visible && !exportDialog.visible
         onActivated: root.saveProject()
     }
     Shortcut {
         sequences: [StandardKey.SaveAs]
-        enabled: adapter.ready && !adapter.busy && !discardDialog.visible
+        enabled: adapter.ready && !adapter.busy && !discardDialog.visible && !exportDialog.visible
         onActivated: saveFile.open()
     }
     Shortcut {
@@ -325,8 +330,13 @@ ApplicationWindow {
             AppButton {
                 text: qsTr("Cancel")
                 symbol: "close"
-                visible: adapter.dentalRunning
-                onClicked: adapter.CancelDentalSegmentation()
+                visible: adapter.dentalRunning || adapter.exportRunning
+                onClicked: {
+                    if (adapter.exportRunning)
+                        adapter.CancelExport();
+                    else
+                        adapter.CancelDentalSegmentation();
+                }
             }
             AppButton {
                 text: bar.deviceName
@@ -381,6 +391,30 @@ ApplicationWindow {
         title: qsTr("Load project for the open CT")
         nameFilters: [qsTr("CT segmentation projects (*.ctseg)")]
         onAccepted: root.confirmReplacement(() => adapter.LoadProject(projectFile.selectedFile))
+    }
+    ExportDialog {
+        id: exportDialog
+        hasLabel: root.hasLabel
+        activeName: root.activeLabelDetails.caption ?? ""
+        onAccepted: {
+            if (exportDialog.single)
+                exportFile.open();
+            else
+                exportFolder.open();
+        }
+    }
+    FileDialog {
+        id: exportFile
+        title: qsTr("Export active label")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: exportDialog.suffix
+        nameFilters: [exportDialog.nameFilter]
+        onAccepted: root.exportSegmentation(selectedFile)
+    }
+    FolderDialog {
+        id: exportFolder
+        title: qsTr("Choose a parent folder for the export")
+        onAccepted: root.exportSegmentation(selectedFolder)
     }
     NoticeDialog {
         id: discardDialog

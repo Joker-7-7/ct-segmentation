@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QtEndian>
 
 #include <itkImageFileWriter.h>
 
@@ -132,47 +133,41 @@ namespace
         return result;
     }
 
-    void WriteNifti(
-        const QString& path,
-        const Mask& mask,
-        unsigned short layer,
-        const std::vector<bool>& mainIds
-    )
+    void CheckGrid(const Mask& grid, const Mask& source)
     {
-        using Image = itk::Image<unsigned short, 3>;
-        const auto& region = mask.GetBufferedRegion();
-        const auto size = region.GetSize();
-        CheckedVoxelCount(size);
-        auto image = Image::New();
-        image->CopyInformation(&mask);
-        image->SetOrigin(mask.TransformIndexToPhysicalPoint<double>(region.GetIndex()));
-        image->SetRegions(size);
-        image->Allocate();
-        auto* pixel = image->GetBufferPointer();
-        const auto rows = mask.GetBuffer();
-        const auto count = rows->GetBufferedRegion().GetNumberOfPixels();
-        for (std::size_t row = 0; row < count; ++row)
+        if (!grid.GetBufferedRegion().IsInside(source.GetBufferedRegion()) ||
+            grid.GetSpacing() != source.GetSpacing() || grid.GetOrigin() != source.GetOrigin() ||
+            grid.GetDirection() != source.GetDirection())
         {
-            auto remaining = size[0];
-            for (const auto& [length, id] : rows->GetBufferPointer()[row])
+            throw std::runtime_error("Mask does not match the CT grid.");
+        }
+    }
+
+    // The NIfTI writer can report success on a short data write. These uint16 images
+    // have a 348-byte NIfTI-1 header, a 4-byte extension flag and no extensions.
+    void CheckNiftiSize(const QString& path, quint64 voxels)
+    {
+        const quint64 bytes = 352 + 2 * voxels;
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly))
+        {
+            if (path.endsWith(".gz", Qt::CaseInsensitive))
             {
-                const bool validId = layer ? id == layer : id < mainIds.size() && mainIds[id];
-                if (!length || length > remaining || (id && !validId))
+                // The gzip trailer stores the uncompressed size modulo 2^32.
+                quint32 size = 0;
+                if (file.size() >= 18 && file.seek(file.size() - sizeof(size)) &&
+                    file.read(reinterpret_cast<char*>(&size), sizeof(size)) == sizeof(size) &&
+                    qFromLittleEndian(size) == static_cast<quint32>(bytes))
                 {
-                    throw std::runtime_error("Invalid segmentation row.");
+                    return;
                 }
-                pixel = std::fill_n(pixel, length, layer && id ? 1 : id);
-                remaining -= length;
             }
-            if (remaining)
+            else if (file.size() >= 0 && static_cast<quint64>(file.size()) == bytes)
             {
-                throw std::runtime_error("Incomplete segmentation row.");
+                return;
             }
         }
-        auto writer = itk::ImageFileWriter<Image>::New();
-        writer->SetFileName(path.toStdString());
-        writer->SetInput(image);
-        writer->Update();
+        throw std::runtime_error("Incomplete NIfTI file. Check free disk space.");
     }
 
     void Write(QIODevice& file, const QByteArray& bytes)
@@ -229,6 +224,83 @@ SegmentationProjectIO::Project SegmentationProjectIO::Snapshot(
     return project;
 }
 
+const Mask& SegmentationProjectIO::Project::CanalMask(unsigned short label) const
+{
+    const auto layer = pulpLayers.find(label);
+    if (!mask || layer == pulpLayers.end() || !layer->second.mask)
+    {
+        throw std::runtime_error("Missing segmentation mask or canal layer.");
+    }
+    const auto& crop = *layer->second.mask;
+    CheckGrid(*mask, crop);
+    return crop;
+}
+
+std::vector<int> SegmentationProjectIO::BinaryLayer(unsigned short label)
+{
+    if (!label)
+    {
+        throw std::runtime_error("Invalid canal label.");
+    }
+    std::vector<int> values(label + 1, -1);
+    values[0] = 0;
+    values[label] = 1;
+    return values;
+}
+
+void SegmentationProjectIO::WriteNiftiMask(
+    const QString& path, const Mask& grid, const Mask& source, const std::vector<int>& values
+)
+{
+    using Image = itk::Image<unsigned short, 3>;
+    const auto region = grid.GetBufferedRegion();
+    const auto crop = source.GetBufferedRegion();
+    const auto size = region.GetSize();
+    const auto voxels = CheckedVoxelCount(size);
+    CheckGrid(grid, source);
+    auto image = Image::New();
+    image->SetSpacing(grid.GetSpacing());
+    image->SetDirection(grid.GetDirection());
+    image->SetOrigin(grid.TransformIndexToPhysicalPoint<double>(region.GetIndex()));
+    image->SetRegions(size);
+    image->Allocate(crop != region);
+    const auto offset = crop.GetIndex() - region.GetIndex();
+    const auto rows = source.GetBuffer();
+    const auto count = rows->GetBufferedRegion().GetNumberOfPixels();
+    const auto width = crop.GetSize()[0];
+    const auto height = crop.GetSize()[1];
+    if (!height || !width || count != height * crop.GetSize()[2])
+    {
+        throw std::runtime_error("Invalid mask dimensions.");
+    }
+    for (std::size_t row = 0; row < count; ++row)
+    {
+        const auto y = row % height + offset[1];
+        const auto z = row / height + offset[2];
+        auto* pixel = image->GetBufferPointer() + (z * size[1] + y) * size[0] + offset[0];
+        auto remaining = width;
+        for (const auto& [length, id] : rows->GetBufferPointer()[row])
+        {
+            if (!length || length > remaining || id >= values.size() || values[id] < 0 ||
+                values[id] > std::numeric_limits<unsigned short>::max())
+            {
+                throw std::runtime_error("Invalid segmentation row.");
+            }
+            pixel = std::fill_n(pixel, length, static_cast<unsigned short>(values[id]));
+            remaining -= length;
+        }
+        if (remaining)
+        {
+            throw std::runtime_error("Incomplete segmentation row.");
+        }
+    }
+    auto writer = itk::ImageFileWriter<Image>::New();
+    writer->SetFileName(path.toStdString());
+    writer->SetInput(image);
+    writer->Update();
+    CheckNiftiSize(path, voxels);
+}
+
 void SegmentationProjectIO::Save(
     const QString& path, const QByteArray& seriesKey, const Project& project
 )
@@ -247,7 +319,8 @@ void SegmentationProjectIO::Save(
     }
     // Validate the same invariants as the reader before replacing an existing project.
     const auto metadata = ParseHeader(header, seriesKey);
-    std::vector<bool> mainIds(LabelMetaData::Palette().size() + 1);
+    std::vector<int> mainIds(LabelMetaData::Palette().size() + 1, -1);
+    mainIds[0] = 0;
     std::size_t layerCount = 0;
     for (const auto& item : metadata.labels)
     {
@@ -257,7 +330,7 @@ void SegmentationProjectIO::Save(
         }
         else
         {
-            mainIds.at(item.label) = true;
+            mainIds.at(item.label) = item.label;
         }
     }
     if (!project.mask || layerCount != project.pulpLayers.size())
@@ -269,7 +342,14 @@ void SegmentationProjectIO::Save(
     hash.addData(header);
     const auto append = [&](const Mask& mask, unsigned short layer) {
         QFile member(temporary.filePath("mask.nii.gz"));
-        WriteNifti(member.fileName(), mask, layer, mainIds);
+        if (layer)
+        {
+            WriteNiftiMask(member.fileName(), mask, mask, BinaryLayer(layer));
+        }
+        else
+        {
+            WriteNiftiMask(member.fileName(), mask, mask, mainIds);
+        }
         if (!member.open(QIODevice::ReadOnly) || member.size() <= 0)
         {
             throw std::runtime_error("Cannot read the temporary segmentation mask.");
@@ -285,15 +365,7 @@ void SegmentationProjectIO::Save(
     {
         if (item.pulpForTooth)
         {
-            const auto& layer = project.pulpLayers.at(item.label).mask;
-            if (!layer || !project.mask->GetBufferedRegion().IsInside(layer->GetBufferedRegion()) ||
-                layer->GetOrigin() != project.mask->GetOrigin() ||
-                layer->GetSpacing() != project.mask->GetSpacing() ||
-                layer->GetDirection() != project.mask->GetDirection())
-            {
-                throw std::runtime_error("Canal layer does not match the project grid.");
-            }
-            append(*layer, item.label);
+            append(project.CanalMask(item.label), item.label);
         }
     }
     if (!file.commit())

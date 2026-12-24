@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -17,6 +18,7 @@
 #include <vtkPointData.h>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 
 namespace Dicom::Viewer::Slicer
@@ -188,6 +190,89 @@ inline void checkImportCancellation(
     adapter->CancelDentalSegmentation();
 }
 
+inline void checkBrushExport(
+    QQuickWindow* window, UI::Adapters::SegmentationAdapter* adapter, std::function<void()> resume
+)
+{
+    using UI::Adapters::SegmentationAdapter;
+    auto* context = QQmlEngine::contextForObject(window);
+    auto* bar = context->objectForName("bar");
+    auto* dialog = context->objectForName("exportDialog");
+    auto* file = context->objectForName("exportFile");
+    const auto temp = std::make_shared<QTemporaryDir>();
+    const auto project = adapter->projectFile();
+    const auto selected = adapter->labels()->activeLabel();
+    const auto cancelled = temp->filePath("cancelled.nii.gz");
+    if (!bar || !dialog || !file || !temp->isValid() ||
+        !QMetaObject::invokeMethod(bar, "exportSegmentation") ||
+        !dialog->property("visible").toBool() || !dialog->property("acceptEnabled").toBool() ||
+        dialog->property("scope") != "active" || file->property("defaultSuffix") != "nii.gz" ||
+        !QMetaObject::invokeMethod(dialog, "reject"))
+    {
+        qFatal("QML export dialog is not available for the active label");
+    }
+    // Exercise the file dialog binding without opening a native file chooser in CI.
+    if (!file->setProperty("selectedFile", QUrl::fromLocalFile(cancelled)) ||
+        !QMetaObject::invokeMethod(file, "accepted") || !adapter->busy() ||
+        !adapter->exportRunning() || adapter->projectRunning() || window->close())
+    {
+        qFatal("The viewer did not start an export");
+    }
+    adapter->CancelExport();
+    QObject::connect(
+        adapter,
+        &SegmentationAdapter::busyChanged,
+        window,
+        [=] {
+            if (adapter->busy() || adapter->exportRunning() || QFile::exists(cancelled) ||
+                !adapter->modified() || !adapter->canUndo() || adapter->projectFile() != project)
+            {
+                qFatal("Cancelled export changed the project or published a file");
+            }
+            auto* form =
+                QQmlEngine::contextForObject(dialog->property("contentItem").value<QObject*>());
+            auto* format = form ? form->objectForName("format") : nullptr;
+            auto* selection = form ? form->objectForName("selection") : nullptr;
+            const auto destination = QUrl::fromLocalFile(temp->path());
+            // FolderDialog only exposes selectedFolder after opening a platform chooser.
+            if (!format || !selection || !QMetaObject::invokeMethod(bar, "exportSegmentation") ||
+                !format->setProperty("currentIndex", 3) ||
+                !selection->setProperty("currentIndex", 1) ||
+                file->property("defaultSuffix") != "ply" ||
+                dialog->property("scope") != "visible" || dialog->property("single").toBool() ||
+                !QMetaObject::invokeMethod(dialog, "reject") ||
+                !QMetaObject::invokeMethod(
+                    window, "exportSegmentation", Q_ARG(QUrl, destination)
+                ) ||
+                !adapter->exportRunning())
+            {
+                qFatal("QML did not start a batch PLY export");
+            }
+            const auto path =
+                temp->filePath(QString("segmentation-ply/label-%1.ply").arg(selected));
+            QObject::connect(
+                adapter,
+                &SegmentationAdapter::busyChanged,
+                window,
+                [=] {
+                    if (adapter->busy() || adapter->exportRunning() || !temp->isValid() ||
+                        QFileInfo(path).size() <= 0 || !adapter->modified() ||
+                        !adapter->canUndo() || adapter->canRedo() || adapter->tool() != 1 ||
+                        adapter->projectFile() != project ||
+                        adapter->labels()->activeLabel() != selected)
+                    {
+                        qFatal("Brush export lost pending edits, history or project state");
+                    }
+                    qInfo("Brush export cancelled and retried");
+                    resume();
+                },
+                Qt::SingleShotConnection
+            );
+        },
+        Qt::SingleShotConnection
+    );
+}
+
 inline void checkBrushHistory(
     QQuickWindow* window,
     UI::Adapters::SegmentationAdapter* adapter,
@@ -232,16 +317,26 @@ inline void checkBrushHistory(
                         {
                             qFatal("Brush %d did not enable undo", shape);
                         }
-                        adapter->Undo();
-                        QObject::connect(
-                            adapter,
-                            &SegmentationAdapter::busyChanged,
-                            window,
-                            [=] {
-                                checkBrushHistory(window, adapter, series, shape + 1);
-                            },
-                            Qt::SingleShotConnection
-                        );
+                        const auto undo = [=] {
+                            adapter->Undo();
+                            QObject::connect(
+                                adapter,
+                                &SegmentationAdapter::busyChanged,
+                                window,
+                                [=] {
+                                    checkBrushHistory(window, adapter, series, shape + 1);
+                                },
+                                Qt::SingleShotConnection
+                            );
+                        };
+                        if (shape == 0)
+                        {
+                            checkBrushExport(window, adapter, undo);
+                        }
+                        else
+                        {
+                            undo();
+                        }
                     },
                     Qt::QueuedConnection
                 );
@@ -413,8 +508,9 @@ inline void runViewerSmokeTest(QObject* root, const QString& series)
         qFatal("Viewer window or segmentation adapter was not created");
     }
 
-    QTimer::singleShot(45000, window, [] {
-        qCritical("Timed out waiting for the synthetic CT to render");
+    QTimer::singleShot(45000, window, [adapter] {
+        qCritical() << "Timed out waiting for the synthetic CT to render. Ready" << adapter->ready()
+                    << "busy" << adapter->busy() << adapter->dentalStatus();
         QCoreApplication::exit(1);
     });
     QObject::connect(

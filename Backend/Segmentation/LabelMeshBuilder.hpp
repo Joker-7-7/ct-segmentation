@@ -21,11 +21,17 @@ public:
         bool Replaces(const Tile& tile) const;
     };
     using Meshes = std::map<unsigned short, Update>;
+    enum class Layout
+    {
+        Display,
+        SingleMesh
+    };
     static Meshes Build(
         const SegmentationMask& storage,
         const std::set<unsigned short>& requested,
         const std::set<unsigned short>& teeth = {},
         bool pulp = false,
-        const std::set<unsigned short>& tiledLabels = {}
+        const std::set<unsigned short>& tiledLabels = {},
+        Layout layout = Layout::Display
     );
 };

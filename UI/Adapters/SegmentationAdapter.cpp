@@ -4,6 +4,7 @@
 #include "Backend/Segmentation/PulpSegmentation.hpp"
 #include "Backend/Segmentation/SegmentationProjectIO.hpp"
 
+#include <QDir>
 #include <QMetaObject>
 #include <QScopedValueRollback>
 #include <QStringList>
@@ -12,6 +13,7 @@
 #include <itkImageDuplicator.h>
 
 #include <algorithm>
+#include <atomic>
 #include <exception>
 #include <map>
 #include <stdexcept>
@@ -82,29 +84,10 @@ struct SegmentationAdapter::ProjectTask
     QByteArray seriesKey;
     DentalInferenceJob::Image::Pointer geometry;
     SegmentationProjectIO::Project project;
+    SegmentationExport::Options options;
+    SegmentationExport::Result output;
+    std::atomic_bool cancelled{ false };
     QString error;
-
-    // Runs on the I/O pool. Only the render thread uses the source identity token.
-    void run()
-    {
-        try
-        {
-            const auto path = url.toLocalFile();
-            if (action == ProjectAction::Save)
-            {
-                SegmentationProjectIO::Save(path, seriesKey, project);
-                project = {};
-            }
-            else
-            {
-                project = SegmentationProjectIO::Load(path, seriesKey, *geometry);
-            }
-        }
-        catch (const std::exception& e)
-        {
-            error = QString::fromUtf8(e.what());
-        }
-    }
 };
 
 SegmentationAdapter::SegmentationAdapter() :
@@ -678,6 +661,10 @@ void SegmentationAdapter::finishOpen(
 
 SegmentationAdapter::~SegmentationAdapter()
 {
+    if (exporting_)
+    {
+        exporting_->cancelled = true;
+    }
     // The worker only posts a queued completion and never waits on the GUI.
     projectIO_.waitForDone();
     dentalJob_.reset();
@@ -686,6 +673,11 @@ SegmentationAdapter::~SegmentationAdapter()
 bool SegmentationAdapter::projectRunning() const
 {
     return projectRunning_;
+}
+
+bool SegmentationAdapter::exportRunning() const
+{
+    return bool(exporting_);
 }
 
 bool SegmentationAdapter::modified() const
@@ -830,26 +822,77 @@ void SegmentationAdapter::LoadProject(QUrl url)
     startProject(std::move(url), ProjectAction::Load);
 }
 
-void SegmentationAdapter::startProject(QUrl url, ProjectAction action)
+void SegmentationAdapter::ExportSegmentation(QUrl destination, QString suffix, QString scope)
 {
     if (!ready_ || busy_ || !mainScene_)
     {
         return;
     }
-    if (!url.isLocalFile() || !url.toLocalFile().endsWith(".ctseg", Qt::CaseInsensitive))
+    using Scope = SegmentationExport::Scope;
+    SegmentationExport::Options options{ suffix };
+    if (scope == "visible")
     {
-        emit errorOccurred(tr("Choose a local .ctseg file."));
+        options.scope = Scope::Visible;
+    }
+    else if (scope == "all")
+    {
+        options.scope = Scope::All;
+    }
+    else if (scope != "active" || !labels_.activeLabel())
+    {
+        emit errorOccurred(tr("Select a label to export."));
         return;
     }
-    setTool(0);
+    if (!destination.isLocalFile() || !SegmentationExport::IsSupported(suffix) ||
+        (options.scope == Scope::Active &&
+         !destination.toLocalFile().endsWith("." + suffix, Qt::CaseInsensitive)))
+    {
+        emit errorOccurred(tr("Choose a local destination matching the export format."));
+        return;
+    }
+    startProject(std::move(destination), ProjectAction::Export, std::move(options));
+}
+
+void SegmentationAdapter::CancelExport()
+{
+    if (exporting_ && !exporting_->cancelled.exchange(true))
+    {
+        dentalStatus_ = tr("Cancelling export…");
+        emit dentalChanged();
+    }
+}
+
+void SegmentationAdapter::startProject(
+    QUrl url, ProjectAction action, SegmentationExport::Options options
+)
+{
+    if (!ready_ || busy_ || !mainScene_)
+    {
+        return;
+    }
     auto task = std::make_shared<ProjectTask>();
+    if (action == ProjectAction::Export)
+    {
+        exporting_ = task;
+        task->options = std::move(options);
+        dentalStatus_ = tr("Exporting segmentation…");
+    }
+    else
+    {
+        if (!url.isLocalFile() || !url.toLocalFile().endsWith(".ctseg", Qt::CaseInsensitive))
+        {
+            emit errorOccurred(tr("Choose a local .ctseg file."));
+            return;
+        }
+        setTool(0);
+        dentalStatus_ =
+            action == ProjectAction::Save ? tr("Saving project...") : tr("Loading project...");
+    }
     task->action = action;
     task->url = std::move(url);
     task->labelRevision = labelRevision_;
     busy_ = true;
-    projectRunning_ = true;
-    dentalStatus_ =
-        action == ProjectAction::Save ? tr("Saving project...") : tr("Loading project...");
+    projectRunning_ = action != ProjectAction::Export;
     emit busyChanged();
     emit dentalChanged();
     Queue([this, task] {
@@ -860,20 +903,27 @@ void SegmentationAdapter::startProject(QUrl url, ProjectAction action)
             {
                 throw std::runtime_error("The segmentation no longer belongs to the active CT.");
             }
-            task->seriesKey = mainScene_->sceneData->seriesKey;
-            task->stateId = manager_->history.GetState().id;
-            if (task->action == ProjectAction::Save)
+            if (task->action == ProjectAction::Export)
+            {
+                finishStrokes();
+            }
+            else
+            {
+                task->seriesKey = mainScene_->sceneData->seriesKey;
+                task->stateId = manager_->history.GetState().id;
+            }
+            if (task->action == ProjectAction::Load)
+            {
+                task->geometry = DentalInferenceJob::copyGeometry(*task->source->GetOutput());
+            }
+            else if (!task->cancelled)
             {
                 task->project = SegmentationProjectIO::Snapshot(
                     manager_->metadata, manager_->storage, manager_->pulpLayers
                 );
             }
-            else
-            {
-                task->geometry = DentalInferenceJob::copyGeometry(*task->source->GetOutput());
-            }
             projectIO_.start([this, task] {
-                task->run();
+                runProjectIO(task);
                 QMetaObject::invokeMethod(
                     this,
                     [this, task] {
@@ -890,8 +940,57 @@ void SegmentationAdapter::startProject(QUrl url, ProjectAction action)
     });
 }
 
+void SegmentationAdapter::runProjectIO(const std::shared_ptr<ProjectTask>& task)
+{
+    try
+    {
+        const auto path = task->url.toLocalFile();
+        if (task->action == ProjectAction::Load)
+        {
+            task->project = SegmentationProjectIO::Load(path, task->seriesKey, *task->geometry);
+            return;
+        }
+        if (task->action == ProjectAction::Save)
+        {
+            SegmentationProjectIO::Save(path, task->seriesKey, task->project);
+        }
+        else if (!task->cancelled)
+        {
+            const auto progress = [this, task](int completed, int total) {
+                if (completed < total && !task->cancelled)
+                {
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, task, completed, total] {
+                            if (exporting_ == task && !task->cancelled)
+                            {
+                                dentalStatus_ =
+                                    tr("Exporting file %1 of %2…").arg(completed + 1).arg(total);
+                                emit dentalChanged();
+                            }
+                        },
+                        Qt::QueuedConnection
+                    );
+                }
+                return !task->cancelled;
+            };
+            task->output = SegmentationExport::Write(path, task->project, task->options, progress);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        task->error = QString::fromUtf8(e.what());
+    }
+    task->project = {};
+}
+
 void SegmentationAdapter::completeProject(const std::shared_ptr<ProjectTask>& task)
 {
+    if (task->action == ProjectAction::Export)
+    {
+        finishProject({}, task->error);
+        return;
+    }
     if (!task->error.isEmpty() || !mainScene_)
     {
         finishProject({}, task->error.isEmpty() ? tr("The CT view has been closed.") : task->error);
@@ -954,7 +1053,27 @@ void SegmentationAdapter::reportProjectError(const QString& error)
 
 void SegmentationAdapter::finishProject(const QUrl& file, const QString& error, bool newerEdits)
 {
-    if (error.isEmpty())
+    if (exporting_)
+    {
+        const auto& output = exporting_->output;
+        if (!error.isEmpty())
+        {
+            dentalStatus_ = tr("Export failed.");
+        }
+        else if (output.path.isEmpty())
+        {
+            dentalStatus_ = tr("Export cancelled.");
+        }
+        else
+        {
+            const auto path = QDir::toNativeSeparators(output.path);
+            dentalStatus_ = output.files == 1
+                                ? tr("Exported to %1").arg(path)
+                                : tr("Exported %1 files to %2").arg(output.files).arg(path);
+        }
+        exporting_.reset();
+    }
+    else if (error.isEmpty())
     {
         setProjectFile(file);
         setModified(newerEdits);
