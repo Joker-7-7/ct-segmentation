@@ -55,6 +55,8 @@ namespace UI::Adapters
         void projectFileChanged();
         void brushChanged();
         void volumeOpened(QVariantList dimensions);
+        void toothFocused(int x, int y, int z);
+        void toothEmpty();
         void errorOccurred(QString message);
 
     public:
@@ -66,6 +68,7 @@ namespace UI::Adapters
         Q_INVOKABLE void RunToothSeg(QString device);
         Q_INVOKABLE void RunTeethAndPulp(QString device);
         Q_INVOKABLE void RunPulpSegmentation(QString device);
+        Q_INVOKABLE void FocusTooth(int label);
         Q_INVOKABLE void ImportToothSegMask(QString url);
         Q_INVOKABLE void CancelDentalSegmentation();
         void setAxialSlice(Dicom::Viewer::Slicer::AbstractSliceItem* item);

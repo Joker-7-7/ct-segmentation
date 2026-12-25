@@ -138,6 +138,8 @@ For jaws, mandibular canal and individual teeth without pulp predictions, open *
 
 Select a numbered button under **Upper teeth** or **Lower teeth** to edit that class. Search by label name or class number. ToothSeg assigns classes 1–16 to the upper arch and 17–32 to the lower arch. These indices are independent of FDI numbering and can include empty labels for missing teeth.
 
+Double-click a numbered tooth to show all three CT slices through a voxel near the center of its mask. An empty tooth leaves the slices in place. Navigation preserves label visibility and undo history.
+
 If ToothSeg assigns the same class to multiple instances on one arch, the application matches instances to unique classes using the model probabilities. Each arch supports up to 16 labels. When more instances compete, only the best scoring assignment is retained. Run **Segment individual teeth** again to correct class collisions in an older result. Importing an existing mask preserves the class IDs in that file. Tooth surfaces use lighter smoothing to retain narrow gaps and small features.
 
 ToothSeg replaces grouped or individual tooth labels, derived root canal layers and their edits. It can add teeth on background voxels. All other labels, including manually added ones, keep their names, colors, visibility and voxels even where a predicted tooth overlaps them. The current mask stays intact on cancellation, failure, insufficient free colors or a result with no usable tooth voxels. Running **Segment whole CT** again replaces the entire segmentation.

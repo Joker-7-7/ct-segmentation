@@ -62,6 +62,19 @@ ApplicationWindow {
         adapter.ExportSegmentation(destination, exportDialog.suffix, exportDialog.scope);
     }
 
+    function showSlices(x: int, y: int, z: int): void {
+        emptyToothHint.stop();
+        axialPane.slice = z;
+        coronalPane.slice = y;
+        sagittalPane.slice = x;
+        axial.OnSliderChanged(z);
+        coronal.OnSliderChanged(y);
+        sagittal.OnSliderChanged(x);
+        bar.expanded = -1;
+    }
+
+    onActiveLabelDetailsChanged: emptyToothHint.stop()
+    onShowProgressChanged: emptyToothHint.stop()
     onClosing: function (close) {
         if (adapter.busy && adapter.ready && !adapter.dentalRunning) {
             close.accepted = false;
@@ -72,6 +85,11 @@ ApplicationWindow {
                 root.close();
             });
         }
+    }
+
+    Timer {
+        id: emptyToothHint
+        interval: 2500
     }
 
     header: App.ToolBar {
@@ -315,7 +333,13 @@ ApplicationWindow {
                 text: !root.activeLabelDetails.labelVisible ? qsTr("Hidden · editing disabled") : adapter.tool === 0 ? qsTr("Navigate") : (adapter.tool === 1 ? qsTr("Brush") : qsTr("Eraser")) + "  ·  " + adapter.brushRadius + qsTr(" vox  ·  Wheel adjusts radius")
             }
             Label {
-                text: !adapter.ready ? "" : adapter.dentalStatus
+                text: {
+                    if (!adapter.ready)
+                        return "";
+                    if (emptyToothHint.running)
+                        return qsTr("This tooth label is empty.");
+                    return adapter.dentalStatus;
+                }
                 textFormat: Text.PlainText
                 color: root.showProgress ? Theme.bright : Theme.secondary
                 elide: Text.ElideRight
@@ -356,14 +380,11 @@ ApplicationWindow {
         mainScene: scene
         onVolumeOpened: function (size) {
             root.dimensions = size;
-            axialPane.slice = Math.floor(size[2] / 2);
-            coronalPane.slice = Math.floor(size[1] / 2);
-            sagittalPane.slice = Math.floor(size[0] / 2);
-            axial.OnSliderChanged(axialPane.slice);
-            coronal.OnSliderChanged(coronalPane.slice);
-            sagittal.OnSliderChanged(sagittalPane.slice);
-            bar.expanded = -1;
+            const [x, y, z] = size;
+            root.showSlices(Math.floor(x / 2), Math.floor(y / 2), Math.floor(z / 2));
         }
+        onToothFocused: (x, y, z) => root.showSlices(x, y, z)
+        onToothEmpty: emptyToothHint.restart()
         onErrorOccurred: function (message) {
             errorDialog.message = message;
             errorDialog.open();

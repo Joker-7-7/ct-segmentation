@@ -3,6 +3,7 @@
 #include <itkVTKImageToImageFilter.h>
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -50,6 +51,8 @@ public:
         bool discarded = false;
     };
 
+    // Absolute CT index of the label voxel closest to its centroid, or none for an empty label.
+    [[nodiscard]] std::optional<RLE3Type::IndexType> FindLabelCenter(unsigned short label) const;
     bool IsPixelSet(int x, int y, int z, unsigned short expectedValue);
     bool IsSegmentSet(int x1, int x2, int y, int z, unsigned short expectedValue);
     bool PaintSegment(

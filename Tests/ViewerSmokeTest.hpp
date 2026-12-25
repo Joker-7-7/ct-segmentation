@@ -6,8 +6,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QMouseEvent>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -20,11 +22,41 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace Dicom::Viewer::Slicer
 {
     struct SliceTestAccess
     {
+        static void checkPosition(
+            QQuickWindow* window, UI::Adapters::SegmentationAdapter* adapter, int x, int y, int z
+        )
+        {
+            auto* context = QQmlEngine::contextForObject(window);
+            const auto check = [context](const char* name, AbstractSliceItem* item, int expected) {
+                auto* pane = context->objectForName(name);
+                if (!pane || pane->property("slice") != expected)
+                {
+                    qFatal("Wrong slider position in %s", name);
+                }
+                // Queue after OnSliderChanged and check the synthetic CT ramp at (0, 0).
+                item->dispatch_async([=](vtkRenderWindow*, QQuickVtkItem::vtkUserData) {
+                    auto* data = item->GetData();
+                    const int axis = static_cast<int>(data->projectionType);
+                    const auto voxel = 100 + 2 * (axis + 1) * expected - 1024;
+                    auto* image = data->itkToVtkOriginal->GetOutput();
+                    if (data->sliceNumber != expected ||
+                        image->GetScalarComponentAsDouble(0, 0, 0, 0) != voxel)
+                    {
+                        qFatal("Wrong CT slice in %s", name);
+                    }
+                });
+            };
+            check("axialPane", adapter->axialSlice(), z);
+            check("coronalPane", adapter->coronalSlice(), y);
+            check("sagittalPane", adapter->sagittalSlice(), x);
+        }
+
         static bool checkPixels(AbstractSliceData& data, int slice)
         {
             const int axis = static_cast<int>(data.projectionType);
@@ -273,6 +305,67 @@ inline void checkBrushExport(
     );
 }
 
+inline void checkToothFocus(
+    QQuickWindow* window, UI::Adapters::SegmentationAdapter* adapter, std::function<void()> resume
+)
+{
+    using Dicom::Viewer::Slicer::SliceTestAccess;
+    using UI::Adapters::SegmentationAdapter;
+    const auto selected = adapter->labels()->activeLabel();
+    for (auto* button : window->findChildren<QQuickItem*>())
+    {
+        if (button->property("toothClass").toInt() != 6)
+        {
+            continue;
+        }
+        // Move away from the first brush stroke, then click the deployed tooth delegate.
+        if (!QMetaObject::invokeMethod(
+                window, "showSlices", Q_ARG(int, 10), Q_ARG(int, 20), Q_ARG(int, 30)
+            ))
+        {
+            qFatal("Unable to set the initial slices");
+        }
+        adapter->labels()->select(0);
+        const auto pos = button->mapToScene(button->boundingRect().center());
+        const auto send = [window, pos](QEvent::Type type) {
+            const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+            QMouseEvent event(
+                type, pos, window->mapToGlobal(pos), Qt::LeftButton, buttons, Qt::NoModifier
+            );
+            QCoreApplication::sendEvent(window, &event);
+        };
+        send(QEvent::MouseButtonPress);
+        send(QEvent::MouseButtonRelease);
+        if (adapter->labels()->activeLabel() != selected)
+        {
+            qFatal("Single click did not select the tooth");
+        }
+        SliceTestAccess::checkPosition(window, adapter, 10, 20, 30);
+        QObject::connect(
+            adapter,
+            &SegmentationAdapter::toothFocused,
+            window,
+            [=](int x, int y, int z) {
+                if (z != 225 || x < 250 || y < 250 ||
+                    adapter->labels()->activeLabel() != selected || !adapter->canUndo() ||
+                    adapter->canRedo())
+                {
+                    qFatal("Double click did not focus the painted tooth on all three slices");
+                }
+                SliceTestAccess::checkPosition(window, adapter, x, y, z);
+                qInfo("Tooth double click focused all three slices");
+                resume();
+            },
+            Qt::SingleShotConnection
+        );
+        send(QEvent::MouseButtonPress);
+        send(QEvent::MouseButtonDblClick);
+        send(QEvent::MouseButtonRelease);
+        return;
+    }
+    qFatal("Missing numbered tooth button");
+}
+
 inline void checkBrushHistory(
     QQuickWindow* window,
     UI::Adapters::SegmentationAdapter* adapter,
@@ -331,7 +424,9 @@ inline void checkBrushHistory(
                         };
                         if (shape == 0)
                         {
-                            checkBrushExport(window, adapter, undo);
+                            checkBrushExport(window, adapter, [=] {
+                                checkToothFocus(window, adapter, undo);
+                            });
                         }
                         else
                         {
@@ -373,7 +468,19 @@ inline void checkProjectReload(
                 qFatal("Project load did not restore the selected label");
             }
             qInfo("Synthetic segmentation project restored");
-            checkBrushHistory(window, adapter, series);
+            QObject::connect(
+                adapter,
+                &SegmentationAdapter::toothEmpty,
+                window,
+                [=] {
+                    Dicom::Viewer::Slicer::SliceTestAccess::checkPosition(
+                        window, adapter, 275, 275, 225
+                    );
+                    checkBrushHistory(window, adapter, series);
+                },
+                Qt::SingleShotConnection
+            );
+            adapter->FocusTooth(selected);
         },
         Qt::SingleShotConnection
     );
@@ -440,6 +547,11 @@ inline void checkProjectRoundTrip(
     {
         qFatal("Invalid initial project state");
     }
+    // Give the brush fixture a tooth class distinct from its palette ID.
+    auto labels = adapter->labels()->items();
+    labels.front().isTooth = true;
+    labels.front().toothClass = 6;
+    adapter->labels()->replace(std::move(labels), selected);
     adapter->labels()->rename(selected, "Saved label");
     auto* context = QQmlEngine::contextForObject(window);
     auto* discard = context ? context->objectForName("discardDialog") : nullptr;

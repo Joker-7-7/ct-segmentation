@@ -81,6 +81,34 @@ void CheckPaintSpans()
     }
 }
 
+void CheckLabelCenter()
+{
+    using Mask = SegmentationMask::RLE3Type;
+    SegmentationMask storage;
+    check(!storage.FindLabelCenter(12), "Found a label without a mask");
+    storage.mask = Mask::New();
+    storage.mask->SetRegions(Mask::RegionType({ { 5, 6, 7 } }, { { 12, 4, 3 } }));
+    storage.mask->Allocate(true);
+    check(!storage.FindLabelCenter(12) && !storage.FindLabelCenter(0), "Focused an empty label");
+
+    storage.PaintSegment(8, 9, 7, 11, 12);
+    storage.PaintSegment(8, 9, 16, 16, 12);
+    // Five voxels centered at X=9 and one at X=16 give a centroid at X=10 1/6.
+    check(storage.FindLabelCenter(12) == Mask::IndexType{ { 10, 8, 9 } }, "Wrong run weights");
+    storage.RemoveLabel(12);
+    check(!storage.FindLabelCenter(12), "Focused a removed tooth");
+
+    // The rounded centroid belongs to a different label between the two roots.
+    storage.PaintSegment(6, 7, 6, 6, 12);
+    storage.PaintSegment(6, 7, 11, 11, 12);
+    storage.PaintSegment(7, 7, 9, 9, 12);
+    storage.PaintSegment(6, 7, 9, 9, 6);
+    check(storage.FindLabelCenter(12) == Mask::IndexType{ { 9, 7, 7 } }, "Focused a gap");
+    const double spacing[] = { 1, 6, 1 };
+    storage.mask->SetSpacing(spacing);
+    check(storage.FindLabelCenter(12) == Mask::IndexType{ { 11, 6, 7 } }, "Ignored CT spacing");
+}
+
 void CheckWatershedWindows()
 {
     using Projection = ManualSegmentationManager::ProjectionType;
@@ -723,6 +751,7 @@ int main(int argc, char** argv)
             return 0;
         }
         CheckPaintSpans();
+        CheckLabelCenter();
         CheckWatershedWindows();
         CheckToothSurface();
         CheckSurfacePieces();

@@ -16,6 +16,7 @@
 #include <atomic>
 #include <exception>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -477,6 +478,65 @@ void SegmentationAdapter::SyncLabels(int removedLabel)
             std::move(snapshot), static_cast<unsigned short>(removedLabel)
         );
         postEdit();
+    });
+}
+
+void SegmentationAdapter::FocusTooth(int label)
+{
+    if (!ready_ || busy_ || !mainScene_)
+    {
+        return;
+    }
+    const auto& items = labels_.items();
+    const auto tooth = std::find_if(items.begin(), items.end(), [label](const auto& item) {
+        return item.label == label && item.toothClass > 0;
+    });
+    if (tooth == items.end())
+    {
+        return;
+    }
+
+    const auto id = tooth->label;
+    labels_.select(id);
+    Queue([this, id] {
+        std::optional<SegmentationMask::RLE3Type::IndexType> center;
+        QString error;
+        try
+        {
+            center = manager_->storage.FindLabelCenter(id);
+        }
+        catch (const std::exception& e)
+        {
+            error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, id, center, error] {
+                if (!ready_ || busy_ || labels_.activeLabel() != id)
+                {
+                    return;
+                }
+                if (!error.isEmpty())
+                {
+                    emit errorOccurred(error);
+                }
+                else if (center)
+                {
+                    const auto& index = *center;
+                    // The main mask uses the original VTK volume's int extents.
+                    emit toothFocused(
+                        static_cast<int>(index[0]),
+                        static_cast<int>(index[1]),
+                        static_cast<int>(index[2])
+                    );
+                }
+                else
+                {
+                    emit toothEmpty();
+                }
+            },
+            Qt::QueuedConnection
+        );
     });
 }
 

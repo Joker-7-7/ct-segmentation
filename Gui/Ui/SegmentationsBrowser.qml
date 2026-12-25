@@ -300,8 +300,12 @@ Rectangle {
             Accessible.name: caption
             ToolTip.visible: hovered && (compact || name.truncated)
             ToolTip.delay: 350
-            ToolTip.text: caption
+            ToolTip.text: toothClass > 0 ? qsTr("%1\nDouble-click to focus").arg(caption) : caption
             onClicked: root.labels.select(colorIndex)
+            onDoubleClicked: {
+                if (toothClass > 0)
+                    root.segmentation.FocusTooth(colorIndex);
+            }
             background: Rectangle {
                 radius: 6
                 color: entry.current ? Theme.selected : entry.hovered ? Theme.hover : entry.compact ? Theme.raised : "transparent"

@@ -1,7 +1,12 @@
 #include "SegmentationMask.hpp"
+
+#include <itkImageRegionConstIterator.h>
 #include <itkImageRegionIterator.h>
+
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <new>
 
 namespace
@@ -145,6 +150,74 @@ void SegmentationMask::RemoveLabel(unsigned short label, Changes* changes)
         mask->Modified();
     }
     dirtyLabels.erase(label);
+}
+
+std::optional<SegmentationMask::RLE3Type::IndexType> SegmentationMask::FindLabelCenter(
+    unsigned short label
+) const
+{
+    if (!mask || !label)
+    {
+        return std::nullopt;
+    }
+
+    using Index = RLE3Type::IndexType;
+    const auto buffer = mask->GetBuffer();
+    const auto startX = mask->GetBufferedRegion().GetIndex()[0];
+    const auto visitRuns = [&](const auto& visit) {
+        itk::ImageRegionConstIterator<Buffer2D> row(buffer, buffer->GetBufferedRegion());
+        for (row.GoToBegin(); !row.IsAtEnd(); ++row)
+        {
+            auto x = startX;
+            for (const auto& [length, id] : row.Value())
+            {
+                if (id == label && length)
+                {
+                    const auto yz = row.GetIndex();
+                    visit(Index{ { x, yz[0], yz[1] } }, length);
+                }
+                x += length;
+            }
+        }
+    };
+
+    std::array<double, 3> center{};
+    double count = 0;
+    visitRuns([&](const Index& start, double length) {
+        center[0] += (start[0] + (length - 1) / 2) * length;
+        center[1] += start[1] * length;
+        center[2] += start[2] * length;
+        count += length;
+    });
+    if (count == 0)
+    {
+        return std::nullopt;
+    }
+    for (auto& coordinate : center)
+    {
+        coordinate /= count;
+    }
+
+    // The centroid can fall between roots. Test the nearest voxel of each X run.
+    const auto x = static_cast<RLE3Type::IndexValueType>(std::round(center[0]));
+    const auto& spacing = mask->GetSpacing();
+    double best = std::numeric_limits<double>::infinity();
+    std::optional<Index> result;
+    visitRuns([&](Index candidate, unsigned short length) {
+        candidate[0] = std::clamp(x, candidate[0], candidate[0] + length - 1);
+        double distanceSquared = 0;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const double delta = (candidate[axis] - center[axis]) * spacing[axis];
+            distanceSquared += delta * delta;
+        }
+        if (distanceSquared < best)
+        {
+            best = distanceSquared;
+            result = candidate;
+        }
+    });
+    return result;
 }
 
 bool SegmentationMask::IsPixelSet(int x, int y, int z, unsigned short expectedValue)
