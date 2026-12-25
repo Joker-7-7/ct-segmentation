@@ -104,6 +104,10 @@ SegmentationAdapter::SegmentationAdapter() :
             onDentalCompleted(std::move(mask), std::move(error), cancelled);
         };
     connect(&labels_, &LabelListModel::labelsChanged, this, &SegmentationAdapter::SyncLabels);
+    // A newer selection or a change to the label list supersedes a pending 3D click.
+    connect(&labels_, &LabelListModel::activeItemChanged, this, [this] {
+        ++pickRequest_;
+    });
     connect(&labels_, &LabelListModel::activeLabelChanged, this, [this] {
         const auto label = labels_.activeLabel();
         if (!publishingLabels_)
@@ -413,6 +417,7 @@ void SegmentationAdapter::setMainScene(SceneVtkItem* item)
     {
         return;
     }
+    ++pickRequest_;
     mainScene_ = item;
     initialize(item);
 }
@@ -540,6 +545,55 @@ void SegmentationAdapter::FocusTooth(int label)
     });
 }
 
+void SegmentationAdapter::PickLabel(QPointF position)
+{
+    if (!ready_ || busy_ || tool_ != 0 || !mainScene_ || !mainScene_->isEnabled() ||
+        !mainScene_->contains(position))
+    {
+        return;
+    }
+    const auto size = mainScene_->size();
+    if (size.isEmpty())
+    {
+        return;
+    }
+    const auto request = ++pickRequest_;
+    const double u = position.x() / size.width();
+    const double v = position.y() / size.height();
+    Queue([this, request, u, v] {
+        unsigned short label = 0;
+        QString error;
+        try
+        {
+            label = manager_->scene.PickLabel(u, v);
+        }
+        catch (const std::exception& e)
+        {
+            error = QString::fromUtf8(e.what());
+        }
+        if (!label && error.isEmpty())
+        {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, request, label, error] {
+                if (request != pickRequest_ || !ready_ || busy_ || tool_ != 0 || !mainScene_)
+                {
+                    return;
+                }
+                if (!error.isEmpty())
+                {
+                    emit errorOccurred(error);
+                    return;
+                }
+                labels_.select(label);
+            },
+            Qt::QueuedConnection
+        );
+    });
+}
+
 void SegmentationAdapter::setTool(int value)
 {
     if (value < 0 || value > 2 || (value != 0 && (busy_ || !ready_ || !labels_.activeLabel())))
@@ -550,6 +604,7 @@ void SegmentationAdapter::setTool(int value)
     {
         return;
     }
+    ++pickRequest_;
     tool_ = value;
     emit brushChanged();
     ApplyBrush();

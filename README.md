@@ -66,6 +66,8 @@ The layout buttons switch between four equal views and a large 3D view with thre
 
 Use **Active label** to rename, hide or delete the selection. The eye next to a group toggles all its labels.
 
+In **Navigate** mode, left-click a surface in **3D labels** to select the nearest visible label at that point. The slices stay in place. Drag to rotate the camera. Clicking the background leaves the selection unchanged.
+
 ### Undo and redo
 
 Use the curved arrows next to **Project** or press **Ctrl+Z** and **Ctrl+Y** on Windows (**Command+Z** and **Command+Shift+Z** on macOS). Each brush or eraser drag counts as one step, including strokes across multiple slices. You can also undo adding, deleting, renaming or showing and hiding labels. A group visibility change is one step. Restoring a deleted label also restores its voxels or its separate canal layer.

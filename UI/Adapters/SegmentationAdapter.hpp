@@ -8,6 +8,7 @@
 #include "UI/AsyncQueue.hpp"
 
 #include <QObject>
+#include <QPointF>
 #include <QPointer>
 #include <QThreadPool>
 #include <QUrl>
@@ -69,6 +70,7 @@ namespace UI::Adapters
         Q_INVOKABLE void RunTeethAndPulp(QString device);
         Q_INVOKABLE void RunPulpSegmentation(QString device);
         Q_INVOKABLE void FocusTooth(int label);
+        Q_INVOKABLE void PickLabel(QPointF position);
         Q_INVOKABLE void ImportToothSegMask(QString url);
         Q_INVOKABLE void CancelDentalSegmentation();
         void setAxialSlice(Dicom::Viewer::Slicer::AbstractSliceItem* item);
@@ -164,6 +166,7 @@ namespace UI::Adapters
         SegmentationHistory::State history_;
         quint64 savedState_ = 0;
         quint64 labelRevision_ = 0;
+        quint64 pickRequest_ = 0;
         bool modified_ = false;
         bool projectRunning_ = false;
         bool publishingLabels_ = false;

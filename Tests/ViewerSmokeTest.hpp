@@ -1,6 +1,7 @@
 #pragma once
 
 #include "UI/Adapters/SegmentationAdapter.hpp"
+#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -14,6 +15,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
+#include <vtkCamera.h>
 #include <vtkDataArray.h>
 #include <vtkImageData.h>
 #include <vtkNew.h>
@@ -305,6 +307,14 @@ inline void checkBrushExport(
     );
 }
 
+inline void sendViewerMouseEvent(QQuickWindow* window, QPointF pos, QEvent::Type type)
+{
+    const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+    const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+    QMouseEvent event(type, pos, window->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &event);
+}
+
 inline void checkToothFocus(
     QQuickWindow* window, UI::Adapters::SegmentationAdapter* adapter, std::function<void()> resume
 )
@@ -327,15 +337,8 @@ inline void checkToothFocus(
         }
         adapter->labels()->select(0);
         const auto pos = button->mapToScene(button->boundingRect().center());
-        const auto send = [window, pos](QEvent::Type type) {
-            const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
-            QMouseEvent event(
-                type, pos, window->mapToGlobal(pos), Qt::LeftButton, buttons, Qt::NoModifier
-            );
-            QCoreApplication::sendEvent(window, &event);
-        };
-        send(QEvent::MouseButtonPress);
-        send(QEvent::MouseButtonRelease);
+        sendViewerMouseEvent(window, pos, QEvent::MouseButtonPress);
+        sendViewerMouseEvent(window, pos, QEvent::MouseButtonRelease);
         if (adapter->labels()->activeLabel() != selected)
         {
             qFatal("Single click did not select the tooth");
@@ -358,12 +361,101 @@ inline void checkToothFocus(
             },
             Qt::SingleShotConnection
         );
-        send(QEvent::MouseButtonPress);
-        send(QEvent::MouseButtonDblClick);
-        send(QEvent::MouseButtonRelease);
+        sendViewerMouseEvent(window, pos, QEvent::MouseButtonPress);
+        sendViewerMouseEvent(window, pos, QEvent::MouseButtonDblClick);
+        sendViewerMouseEvent(window, pos, QEvent::MouseButtonRelease);
         return;
     }
     qFatal("Missing numbered tooth button");
+}
+
+inline void checkSurfacePick(
+    QQuickWindow* window,
+    UI::Adapters::SegmentationAdapter* adapter,
+    std::function<void()> resume,
+    int step = 0
+)
+{
+    using UI::Adapters::SegmentationAdapter;
+    auto* scene = adapter->mainScene();
+    auto* labels = adapter->labels();
+    const auto painted = labels->items().front().label;
+    const QColor otherColor(0x22FE07);
+    const auto center = scene->mapToScene(scene->boundingRect().center());
+    const auto click = [window](QPointF pos) {
+        sendViewerMouseEvent(window, pos, QEvent::MouseButtonPress);
+        sendViewerMouseEvent(window, pos, QEvent::MouseButtonRelease);
+    };
+    if (step == 0)
+    {
+        // Keep a different label active while clicking the painted surface with each tool.
+        labels->add(otherColor);
+    }
+    if (step < 5 && labels->activeLabel() != LabelMetaData::EncodeColor(otherColor))
+    {
+        qFatal("Unexpected selection after a 3D gesture at step %d", step);
+    }
+    switch (step)
+    {
+        case 0:
+        case 1:
+            adapter->setTool(step + 1); // Brush, then eraser.
+            if (adapter->tool() != step + 1)
+            {
+                qFatal("Could not activate editing tool");
+            }
+            click(center);
+            break;
+        case 2:
+            adapter->setTool(0);
+            click(scene->mapToScene({ 3, scene->height() - 3 }));
+            break;
+        case 3:
+            // ResetCamera centers the first surface. End a drag on it.
+            sendViewerMouseEvent(window, center - QPointF(40, 0), QEvent::MouseButtonPress);
+            sendViewerMouseEvent(window, center, QEvent::MouseMove);
+            sendViewerMouseEvent(window, center, QEvent::MouseButtonRelease);
+            break;
+        case 4:
+            click(center);
+            break;
+        default:
+            if (labels->activeLabel() != painted || adapter->tool() != 0)
+            {
+                qFatal("Navigate click did not select the painted label");
+            }
+            Dicom::Viewer::Slicer::SliceTestAccess::checkPosition(window, adapter, 275, 275, 225);
+            qInfo("3D picking respected brush, eraser, background, camera drag and navigation");
+            checkToothFocus(window, adapter, [=] {
+                adapter->Undo(); // Remove the extra label before undoing the brush stroke.
+                QObject::connect(
+                    adapter,
+                    &SegmentationAdapter::busyChanged,
+                    window,
+                    resume,
+                    Qt::SingleShotConnection
+                );
+            });
+            return;
+    }
+    // Drain both the VTK event and its queued selection before checking the result.
+    scene->dispatch_async([=](vtkRenderWindow*, QQuickVtkItem::vtkUserData) {
+        if (step == 3)
+        {
+            auto* camera = scene->sceneData->_renderer->GetActiveCamera();
+            if (std::abs(camera->GetDirectionOfProjection()[0]) < 0.01)
+            {
+                qFatal("Dragging did not rotate the 3D camera");
+            }
+        }
+        QMetaObject::invokeMethod(
+            window,
+            [=] {
+                checkSurfacePick(window, adapter, resume, step + 1);
+            },
+            Qt::QueuedConnection
+        );
+    });
 }
 
 inline void checkBrushHistory(
@@ -425,7 +517,7 @@ inline void checkBrushHistory(
                         if (shape == 0)
                         {
                             checkBrushExport(window, adapter, [=] {
-                                checkToothFocus(window, adapter, undo);
+                                checkSurfacePick(window, adapter, undo);
                             });
                         }
                         else

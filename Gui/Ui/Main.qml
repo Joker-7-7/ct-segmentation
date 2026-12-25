@@ -215,6 +215,13 @@ ApplicationWindow {
                     id: scene
                     anchors.fill: parent
                     axialScene: axial
+                    TapHandler {
+                        enabled: adapter.tool === 0
+                        acceptedButtons: Qt.LeftButton
+                        acceptedModifiers: Qt.NoModifier
+                        gesturePolicy: TapHandler.DragThreshold
+                        onTapped: point => adapter.PickLabel(point.position)
+                    }
                 }
             }
 

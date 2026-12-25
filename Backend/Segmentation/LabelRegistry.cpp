@@ -1,9 +1,16 @@
 #include "LabelRegistry.hpp"
 #include "LabelMeshBuilder.hpp"
+
+#include <vtkCellPicker.h>
+#include <vtkCollectionRange.h>
+#include <vtkNew.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
+#include <vtkRenderWindow.h>
+#include <vtkRendererCollection.h>
 #include <vtkShaderProperty.h>
 #include <vtkUniforms.h>
+
 #include <algorithm>
 
 namespace
@@ -220,6 +227,63 @@ void LabelRegistry::UpdateLabelAppearance(const LabelMetadataStore& metadata)
             );
         }
     }
+}
+
+unsigned short LabelRegistry::PickLabel(double u, double v) const
+{
+    auto* window = sceneRenderer ? sceneRenderer->GetRenderWindow() : nullptr;
+    if (!window || labelActors.empty() || !(u >= 0 && u < 1 && v >= 0 && v < 1))
+    {
+        return 0;
+    }
+
+    // VTK uses physical pixels and a bottom-left origin.
+    const auto* size = window->GetSize();
+    if (size[0] <= 0 || size[1] <= 0)
+    {
+        return 0;
+    }
+    const int x = static_cast<int>(u * size[0]);
+    const int y = size[1] - 1 - static_cast<int>(v * size[1]);
+    // The camera orientation widget handles clicks in its own viewport.
+    for (auto* layer : vtk::Range(window->GetRenderers()))
+    {
+        if (layer->GetLayer() > sceneRenderer->GetLayer() && layer->GetDraw() &&
+            layer->IsInViewport(x, y))
+        {
+            return 0;
+        }
+    }
+
+    // A brush edit can replace individual tiles. Use only the current actors for this click.
+    vtkNew<vtkCellPicker> picker;
+    picker->PickFromListOn();
+    for (const auto& [label, pieces] : labelActors)
+    {
+        for (const auto& [tile, actor] : pieces)
+        {
+            if (actor->GetVisibility())
+            {
+                picker->AddPickList(actor);
+            }
+        }
+    }
+    if (!picker->Pick(x, y, 0, sceneRenderer))
+    {
+        return 0;
+    }
+    const auto* hit = picker->GetActor();
+    for (const auto& [label, pieces] : labelActors)
+    {
+        for (const auto& [tile, actor] : pieces)
+        {
+            if (actor.GetPointer() == hit)
+            {
+                return label;
+            }
+        }
+    }
+    return 0;
 }
 
 void LabelRegistry::RemoveLabel(unsigned short label)

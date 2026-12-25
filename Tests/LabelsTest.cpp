@@ -5,7 +5,9 @@
 #include "Backend/Overlay/PaintbrushInteractorStyle.hpp"
 #include <QCoreApplication>
 #include <vtkActorCollection.h>
+#include <vtkCamera.h>
 #include <vtkImageData.h>
+#include <vtkNew.h>
 #include <vtkPointData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkPolyDataConnectivityFilter.h>
@@ -485,6 +487,54 @@ void CheckPulpLayer(ManualSegmentationManager& manager)
     manager.metadata = saved;
 }
 
+void CheckSurfacePicking()
+{
+    constexpr unsigned short back = 12, front = 15;
+    ManualSegmentationManager manager;
+    manager.metadata = {
+        { { back, "Back", QColor(0xFD0007) }, { front, "Front", QColor(0x22FE07) } }, back
+    };
+    auto& scene = manager.scene;
+    scene.sceneRenderer = vtkSmartPointer<vtkRenderer>::New();
+    vtkNew<vtkRenderWindow> window;
+    window->SetSize(400, 200);
+    window->AddRenderer(scene.sceneRenderer);
+    auto& mask = manager.storage.mask;
+    mask = SegmentationMask::RLE3Type::New();
+    mask->SetRegions(SegmentationMask::RLE3Type::SizeType{ { 32, 32, 32 } });
+    mask->Allocate(true);
+    for (int y = 19; y <= 27; ++y)
+    {
+        for (int z = 4; z <= 9; ++z)
+        {
+            manager.PaintSegment(y, z, 8, 24, back);
+            manager.PaintSegment(y, z + 12, 12, 20, front);
+        }
+    }
+    manager.RenderMask();
+    auto* camera = scene.sceneRenderer->GetActiveCamera();
+    camera->ParallelProjectionOn();
+    camera->SetFocalPoint(16, 16, 12);
+    camera->SetPosition(16, 16, 50);
+    camera->SetParallelScale(20);
+    scene.sceneRenderer->ResetCameraClippingRange();
+
+    // Both surfaces lie above the center, at about 30% from the top of the view.
+    check(scene.PickLabel(0.5, 0.3) == front, "Did not pick the closest surface");
+    check(!scene.PickLabel(0.5, 0.7), "Picked a surface on the background");
+    manager.metadata.labels.back().isVisible = false;
+    manager.UpdateLabelAppearance();
+    check(scene.PickLabel(0.5, 0.3) == back, "Hidden surface blocked the visible label");
+    vtkNew<vtkRenderer> overlay;
+    overlay->SetLayer(1);
+    overlay->SetViewport(0.4, 0.6, 0.6, 0.8);
+    window->AddRenderer(overlay);
+    check(!scene.PickLabel(0.5, 0.3), "Picked through the orientation widget");
+    window->RemoveRenderer(overlay);
+    scene.RemoveLabel(back);
+    check(!scene.PickLabel(0.5, 0.3), "Picked a removed actor");
+}
+
 void CheckSurfacePieces()
 {
     constexpr unsigned short label = 12;
@@ -492,6 +542,9 @@ void CheckSurfacePieces()
     manager.metadata = { { { label, "Bone", QColor(0xFD0007) } }, label };
     auto& scene = manager.scene;
     scene.sceneRenderer = vtkSmartPointer<vtkRenderer>::New();
+    vtkNew<vtkRenderWindow> window;
+    window->SetSize(400, 300);
+    window->AddRenderer(scene.sceneRenderer);
     auto& mask = manager.storage.mask;
     mask = SegmentationMask::RLE3Type::New();
     mask->SetRegions(SegmentationMask::RLE3Type::RegionType({ { 5, 6, 7 } }, { { 176, 176, 176 } })
@@ -516,6 +569,7 @@ void CheckSurfacePieces()
     manager.RenderMask();
     const auto original = scene.labelActors.at(label);
     check(original.size() > 8, "Large surface was not partitioned");
+    check(scene.PickLabel(0.5, 0.5) == label, "Cannot pick a tiled surface");
     // On the flat -X face, CT index x=11.5 maps to physical y=-16.55.
     bool checkedFace = false;
     for (const auto& [tile, actor] : original)
@@ -597,6 +651,7 @@ void CheckSurfacePieces()
     check(manager.history.Redo(published), "Cannot redo regional surface edit");
     manager.RenderMask();
     compareFullBuild();
+    check(scene.PickLabel(0.5, 0.5) == label, "Lost label after rebuilding surface pieces");
     manager.metadata.labels.front().isVisible = false;
     manager.UpdateLabelAppearance();
     for (const auto& [tile, actor] : scene.labelActors.at(label))
@@ -754,6 +809,7 @@ int main(int argc, char** argv)
         CheckLabelCenter();
         CheckWatershedWindows();
         CheckToothSurface();
+        CheckSurfacePicking();
         CheckSurfacePieces();
         CheckLabelGroups();
         LabelListModel model;

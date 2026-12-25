@@ -20,6 +20,8 @@ public:
     void ClearSurfaces();
     void RemoveLabel(unsigned short label);
     void UpdateLabelAppearance(const LabelMetadataStore& metadata);
+    // Normalized view coordinates from the top left. Zero means no label was hit.
+    [[nodiscard]] unsigned short PickLabel(double u, double v) const;
     vtkSmartPointer<vtkRenderer> sceneRenderer;
     using Actors = std::map<LabelMeshBuilder::Tile, vtkSmartPointer<vtkActor>>;
     std::map<unsigned short, Actors> labelActors;
