@@ -489,10 +489,16 @@ inline void checkBrushHistory(
             item->dispatch_async([=](vtkRenderWindow* view, QQuickVtkItem::vtkUserData) {
                 const auto style = item->GetData()->GetPaintStyle();
                 const auto* size = view->GetSize();
-                view->GetInteractor()->SetEventPosition(size[0] / 2, size[1] / 2);
+                const int x = size[0] / 2;
+                const int y = size[1] / 2;
+                view->GetInteractor()->SetEventPosition(x, y);
                 style->OnLeftButtonDown();
-                view->GetInteractor()->SetEventPosition(size[0] / 2 + 5, size[1] / 2);
-                style->OnMouseMove();
+                // On small displays a five-pixel jump leaves a gap at the 3D pick target.
+                for (int dx = 1; dx <= 5; ++dx)
+                {
+                    view->GetInteractor()->SetEventPosition(x + dx, y);
+                    style->OnMouseMove();
+                }
                 style->OnLeftButtonUp();
                 QMetaObject::invokeMethod(
                     window,
